@@ -1,7 +1,7 @@
 {
-  "version": "1.16",
+  "version": "1.17",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "03ba50652b7b53f49fb1a7086aae8fc6",
+  "pyw_md5": "513712df0615d36e4bdf8b8f7333f594",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Mac blank-face fix (2026-12-14, owner field bug): the Mac bundle launcher now probes for a Python with Tk 8.6+ instead of Apple's /usr/bin/python3 (Tk 8.5 renders a black face on modern macOS) - that launcher fix lands via the v1.16 bundle reinstall; this shelf update carries the 1.16 program. Allie voice (recorded clips, offline) remains the main readout voice when the voice-allie clip pack is installed beside the program; Piper/platform voices remain fallback. In-app update swaps the .pyw only - Allie clips arrive via bundle install per machine, then persist across updates. Carries stitch format validation, update refuses missing/bad pyw_md5, serial-letters speech, two-field face (MODEL NUMBER + IMEI), readable CHECK FOR UPDATES button, three-road updater and tools self-heal."
+  "notes": "Mac blank-face fix round 2 (2026-12-14, owner field bug): the Mac bundle launcher now also probes versioned Homebrew Pythons (python3.14/3.13/3.12/3.11 under /opt/homebrew/bin and /usr/local/bin) for Tk 8.6+, since the shop Mac mini has only /opt/homebrew/bin/python3.13 with no unversioned python3 - that launcher fix lands via the v1.17 bundle reinstall; this shelf update carries the 1.17 program. Allie voice (recorded clips, offline) remains the main readout voice when the voice-allie clip pack is installed beside the program; Piper/platform voices remain fallback. In-app update swaps the .pyw only - Allie clips arrive via bundle install per machine, then persist across updates. Carries stitch format validation, update refuses missing/bad pyw_md5, serial-letters speech, two-field face (MODEL NUMBER + IMEI), readable CHECK FOR UPDATES button, three-road updater and tools self-heal."
 }
