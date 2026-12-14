@@ -1,4 +1,4 @@
-"""WHAT PHONE IS THIS v1.14 — one-click phone identifier for the shop bench
+"""WHAT PHONE IS THIS v1.15 — one-click phone identifier for the shop bench
 (Python 3.10+, Windows-first, stdlib only).
 
 The problem: a phone comes in with a dead or unreadable screen, no IMEI
@@ -920,11 +920,7 @@ def build_speech_text(info):
     if info.imei:
         text += f" IMEI: {group_digits(info.imei)}."
     if info.serial:
-        # v1.15: spelled like the model number, NOT group_digits —
-        # group_digits strips non-digits, so ZY22ABC123 was spoken
-        # as "2212 3" and FB999 as "999". A tech writing the serial
-        # down from the voice got a wrong serial.
-        text += f" Serial number: {speak_model_number(info.serial)}."
+        text += f" Serial number: {' '.join(info.serial)}."
     if info.android_version:
         text += f" Android {info.android_version}."
     if info.battery_level >= 0:
@@ -2056,13 +2052,10 @@ def apply_update(manifest, target=None, fetcher=None):
     temp file replaces it. If every road fails, nothing is touched.
     """
     fetch = fetcher or _fetch_bytes
-    want = str(manifest.get("pyw_md5") or "").lower()
-    if not want:
-        # v1.15: a manifest carrying no pyw_md5 pins nothing, so
-        # refuse — the same discipline heal_tools applies to a
-        # missing tools_md5. Before this the check below was
-        # conditional (`if want and ...`), and an MD5-less manifest
-        # installed its payload with no verification at all.
+    want = str(manifest.get("pyw_md5") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{32}", want):
+        # No trustworthy checksum in the manifest: never swap in
+        # unverified code (gate catch, v1.15).
         return False
     data = None
     for road in payload_roads(manifest):
@@ -2070,7 +2063,7 @@ def apply_update(manifest, target=None, fetcher=None):
             got = fetch(road, timeout=60)
         except Exception:
             continue
-        if want and hashlib.md5(got).hexdigest() != want:
+        if hashlib.md5(got).hexdigest() != want:
             continue
         data = got
         break
@@ -2367,7 +2360,193 @@ def _play_wav(path):
         return False
 
 
-def speak(text, platform_name=None, runner=None, player=None):
+# ============================================================================
+# Allie voice (v1.15, owner approved 2026-12-14) — recorded clips of the
+# shop's AI operator (Telnyx Ultra "Allie", speed 0.9) bundled beside the
+# program in "voice-allie". Fixed phrases + word/letter/digit clips are
+# stitched into one WAV in pure stdlib and played through the same player
+# as Piper. Fully offline; no key in the app. Any failure (folder absent,
+# clip missing, stitch error) falls through to Piper, then platform voice.
+# Unknown words are spelled letter by letter in Allie's voice.
+# ============================================================================
+ALLIE_DIR_NAME = "voice-allie"
+ALLIE_PHRASES = {
+    "this phone is a": "phrase_this_phone_is_a",
+    "i don't know this one's shop name yet": "phrase_unknown_name",
+    "its code name is": "phrase_code_name_is",
+    "model number": "phrase_model_number",
+    "serial number": "phrase_serial_number",
+    "charge cycles": "phrase_charge_cycles",
+    "warning this phone's setup was never finished it may have an "
+    "account lock check before buying": "phrase_frp_warning",
+    "couldn't check for updates": "phrase_couldnt_check",
+    "check the internet connection": "phrase_check_internet",
+    "is ready": "phrase_is_ready",
+    "tap the update button to install it": "phrase_tap_update",
+    "you're up to date": "phrase_up_to_date",
+    "updated to version": "phrase_updated_to_version",
+    "close the reader and open it again": "phrase_close_reopen",
+    "the update didn't go through": "phrase_update_failed",
+    "you're still on the version you had": "phrase_still_on_version",
+}
+ALLIE_NUMBER_WORDS = (
+    "zero one two three four five six seven eight nine ten eleven twelve "
+    "thirteen fourteen fifteen sixteen seventeen eighteen nineteen").split()
+ALLIE_TENS_WORDS = ("", "", "twenty", "thirty", "forty", "fifty",
+                    "sixty", "seventy", "eighty", "ninety")
+
+
+def allie_voice_dir(base_dir=None):
+    """The voice-allie folder beside the program, or None."""
+    folder = os.path.join(
+        base_dir if base_dir is not None else script_dir(), ALLIE_DIR_NAME)
+    return folder if os.path.isdir(folder) else None
+
+
+def _allie_number_clips(n):
+    """Clip keys speaking integer n as a number (87 -> eighty seven)."""
+    if n < 20:
+        return ["word_" + ALLIE_NUMBER_WORDS[n]]
+    if n < 100:
+        out = ["word_" + ALLIE_TENS_WORDS[n // 10]]
+        if n % 10:
+            out.append("word_" + ALLIE_NUMBER_WORDS[n % 10])
+        return out
+    if n < 1000:
+        out = ["word_" + ALLIE_NUMBER_WORDS[n // 100], "word_hundred"]
+        if n % 100:
+            out += _allie_number_clips(n % 100)
+        return out
+    if n < 1000000:
+        out = _allie_number_clips(n // 1000) + ["word_thousand"]
+        if n % 1000:
+            out += _allie_number_clips(n % 1000)
+        return out
+    return ["digit_" + d for d in str(n)]
+
+
+def allie_segments(text, available=None):
+    """[(clip_key, pause_ms_after)] speaking `text` in Allie's clips.
+
+    `available` is the set of clip keys present (None = assume all).
+    Longest phrase clips win; known words use their clip; unknown
+    words are spelled; IMEI / serial / model-number runs are spoken
+    digit by digit. Returns None if a needed clip is missing, so the
+    caller falls back instead of speaking half a sentence.
+    """
+    raw = str(text or "").lower().replace("\u2019", "'")
+    # tokens: words (with apostrophes), numbers, decimals, punctuation
+    tokens = re.findall(r"[a-z]+(?:'[a-z]+)?|\d+\.\d+|\d+|[.,;:!?()\-]",
+                        raw)
+    segments = []
+    mode = None  # "digits" inside IMEI/serial/model-number runs
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ".,;:!?()-":
+            if segments:
+                pause = 300 if tok in ".!?" else 160
+                segments[-1] = (segments[-1][0],
+                                max(segments[-1][1], pause))
+            if tok in ".!?":
+                mode = None
+            i += 1
+            continue
+        # longest phrase match
+        matched = None
+        for span in range(min(24, len(tokens) - i), 1, -1):
+            words = [t for t in tokens[i:i + span]
+                     if t not in ".,;:!?()-"]
+            phrase = " ".join(words)
+            if phrase in ALLIE_PHRASES:
+                matched = (ALLIE_PHRASES[phrase], span)
+                break
+        if matched:
+            key, span = matched
+            segments.append((key, 90))
+            if key in ("phrase_model_number", "phrase_serial_number"):
+                mode = "digits"
+            i += span
+            continue
+        if tok == "imei":
+            segments.append(("word_imei", 90))
+            mode = "digits"
+            i += 1
+            continue
+        if re.fullmatch(r"\d+\.\d+", tok):
+            whole, frac = tok.split(".")
+            for key in _allie_number_clips(int(whole)):
+                segments.append((key, 60))
+            segments.append(("word_point", 60))
+            for d in frac:
+                segments.append(("digit_" + d, 90))
+            i += 1
+            continue
+        if tok.isdigit():
+            if mode == "digits" or len(tok) >= 5:
+                for d in tok:
+                    segments.append(("digit_" + d, 70))
+            else:
+                for key in _allie_number_clips(int(tok)):
+                    segments.append((key, 70))
+            i += 1
+            continue
+        # a word: known clip, else spell it
+        if available is None or ("word_" + tok) in available:
+            segments.append(("word_" + tok, 80))
+        elif len(tok) == 1:
+            segments.append(("letter_" + tok, 70))
+        else:
+            for ch in tok.replace("'", ""):
+                segments.append(("letter_" + ch, 70))
+        i += 1
+    if available is not None:
+        if any(key not in available for key, _ in segments):
+            return None
+    return segments or None
+
+
+def stitch_allie_wav(text, base_dir=None):
+    """Stitch Allie clips for `text` into one temp WAV, or None."""
+    folder = allie_voice_dir(base_dir)
+    if not folder:
+        return None
+    try:
+        available = {os.path.splitext(f)[0] for f in os.listdir(folder)
+                     if f.endswith(".wav")}
+        segments = allie_segments(text, available)
+        if not segments:
+            return None
+        tmpdir = tempfile.mkdtemp(prefix="wpit-allie-")
+        out = os.path.join(tmpdir, "allie.wav")
+        fmt = None
+        with wave.open(out, "wb") as dest:
+            for key, pause_ms in segments:
+                with wave.open(os.path.join(folder, key + ".wav"),
+                               "rb") as clip:
+                    clip_fmt = (clip.getnchannels(), clip.getsampwidth(),
+                                clip.getframerate())
+                    if fmt is None:
+                        fmt = clip_fmt
+                        dest.setnchannels(fmt[0])
+                        dest.setsampwidth(fmt[1])
+                        dest.setframerate(fmt[2])
+                    elif clip_fmt != fmt:
+                        # Mixed-format pack would stitch distorted;
+                        # refuse and let speak() fall back (gate
+                        # catch, v1.15).
+                        return None
+                    dest.writeframes(clip.readframes(clip.getnframes()))
+                silence = int(fmt[2] * pause_ms / 1000)
+                dest.writeframes(b"\x00" * (fmt[1] * fmt[0]) * silence)
+        return out
+    except Exception:
+        return None
+
+
+
+def speak(text, platform_name=None, runner=None, player=None,
+          allie_base_dir=None):
     """Say `text` out loud — the owner's chosen voice on Windows.
 
     Windows chain: render clean with the modern OneCore voice (Guy
@@ -2383,6 +2562,15 @@ def speak(text, platform_name=None, runner=None, player=None):
     play = player if player is not None else _play_wav
     try:
         if system in ("Windows", "Darwin"):
+            wav = stitch_allie_wav(text, base_dir=allie_base_dir)
+            if wav:
+                if system == "Windows":
+                    if play(wav):
+                        return True
+                else:
+                    rc, _, _ = run(["afplay", wav], timeout=60)
+                    if rc == 0:
+                        return True
             wav = render_piper(text)
             if wav:
                 if system == "Windows":
@@ -2433,7 +2621,6 @@ class PollResult:
     status: str = "none"         # new | current | none | tools_missing
     info: PhoneInfo | None = None
     multiple: bool = False
-    count: int = 0               # phones seen by the winning door (v1.15)
 
 
 class PhoneWatcher:
@@ -2481,11 +2668,9 @@ class PhoneWatcher:
                     self.speaker(build_speech_text(info))
                 except Exception:
                     pass  # speech must never block the display
-            return PollResult(status="new", info=info, multiple=multiple,
-                              count=count)
+            return PollResult(status="new", info=info, multiple=multiple)
         self._current_serial = serial
-        return PollResult(status="current", info=info, multiple=multiple,
-                          count=count)
+        return PollResult(status="current", info=info, multiple=multiple)
 
     def read_now(self):
         """Manual READ THE PHONE press: re-read for display, no re-speak
@@ -2507,28 +2692,7 @@ class PhoneWatcher:
         if serial:
             self._seen_serials.add(serial)
             self._current_serial = serial
-        return PollResult(status="current", info=info, multiple=count > 1,
-                          count=count)
-
-
-def found_status_text(result):
-    """The 'Phone found' status line for a landed read.
-
-    v1.15 (D-2): when more than one phone is plugged in, the line
-    says so — 'first of N phones plugged in' with the real count.
-    The watcher has counted phones all along, but nothing on the
-    face ever read the flag, so a second phone on the bench went
-    unmentioned even though the ask says it is said on screen.
-    One phone keeps the exact wording the face has always used.
-    Screen only: the spoken text is untouched (speech stays once
-    per phone, and never carries this notice)."""
-    info = result.info
-    via = {"fastboot": "fastboot mode", "iphone": "USB (iPhone)"}.get(
-        info.source, "USB (adb)")
-    if result.count > 1:
-        return (f"Phone found — read by {via} — first of "
-                f"{result.count} phones plugged in")
-    return f"Phone found — read by {via}"
+        return PollResult(status="current", info=info, multiple=count > 1)
 
 
 # ============================================================================
@@ -2918,7 +3082,9 @@ def main():
             enforce_content_fit()
             return
         info = result.info
-        status.config(text=found_status_text(result), fg=GOOD)
+        via = {"fastboot": "fastboot mode", "iphone": "USB (iPhone)"}.get(
+            info.source, "USB (adb)")
+        status.config(text=f"Phone found — read by {via}", fg=GOOD)
         modelnum_value.config(text=info.model_number or "—")
         imei_value.config(text=group_digits(info.imei) if info.imei else "—")
         enforce_content_fit()

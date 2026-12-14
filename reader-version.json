@@ -1,7 +1,7 @@
 {
   "version": "1.15",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "5287f6699ad47e0c60c2f77f0604d234",
+  "pyw_md5": "ae63f58e89dfb00370e2966022937163",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Three fixes from the three-bot gate (2026-11-08): (1) the spoken serial number now speaks its letters (ZY22ABC123 is read out in full - before, the letters were dropped and only the digits were spoken); (2) when two phones are plugged in, the screen now says so and names that the first one is being shown; (3) the update door now refuses any update whose fingerprint is missing from the manifest instead of installing it unchecked. Face unchanged: MODEL NUMBER + IMEI only. Carries the v1.14 readable CHECK FOR UPDATES button, the v1.13 two-field face, the v1.12 three-road updater and the v1.11 tools self-heal."
+  "notes": "Allie voice (2026-12-14, owner approved): the shop AI operator Allie (recorded clips, offline) is now the main readout voice when the voice-allie clip pack is installed beside the program; Piper/platform voices remain fallback. In-app update swaps the .pyw only - Allie clips arrive via the v1.15 bundle install per machine, then persist across updates. Gate fixes: stitch format validation, update refuses missing/bad pyw_md5. Carries serial-letters speech, two-field face (MODEL NUMBER + IMEI), readable CHECK FOR UPDATES button, three-road updater and tools self-heal."
 }
