@@ -1,7 +1,7 @@
 {
-  "version": "1.15",
+  "version": "1.16",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "ae63f58e89dfb00370e2966022937163",
+  "pyw_md5": "03ba50652b7b53f49fb1a7086aae8fc6",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Allie voice (2026-12-14, owner approved): the shop AI operator Allie (recorded clips, offline) is now the main readout voice when the voice-allie clip pack is installed beside the program; Piper/platform voices remain fallback. In-app update swaps the .pyw only - Allie clips arrive via the v1.15 bundle install per machine, then persist across updates. Gate fixes: stitch format validation, update refuses missing/bad pyw_md5. Carries serial-letters speech, two-field face (MODEL NUMBER + IMEI), readable CHECK FOR UPDATES button, three-road updater and tools self-heal."
+  "notes": "Mac blank-face fix (2026-12-14, owner field bug): the Mac bundle launcher now probes for a Python with Tk 8.6+ instead of Apple's /usr/bin/python3 (Tk 8.5 renders a black face on modern macOS) - that launcher fix lands via the v1.16 bundle reinstall; this shelf update carries the 1.16 program. Allie voice (recorded clips, offline) remains the main readout voice when the voice-allie clip pack is installed beside the program; Piper/platform voices remain fallback. In-app update swaps the .pyw only - Allie clips arrive via bundle install per machine, then persist across updates. Carries stitch format validation, update refuses missing/bad pyw_md5, serial-letters speech, two-field face (MODEL NUMBER + IMEI), readable CHECK FOR UPDATES button, three-road updater and tools self-heal."
 }

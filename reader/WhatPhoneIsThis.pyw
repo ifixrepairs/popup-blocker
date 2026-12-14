@@ -1,4 +1,4 @@
-"""WHAT PHONE IS THIS v1.15 — one-click phone identifier for the shop bench
+"""WHAT PHONE IS THIS v1.16 — one-click phone identifier for the shop bench
 (Python 3.10+, Windows-first, stdlib only).
 
 The problem: a phone comes in with a dead or unreadable screen, no IMEI
@@ -41,7 +41,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.15"
+VERSION = "1.16"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
