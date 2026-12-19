@@ -1,4 +1,4 @@
-"""WHAT PHONE IS THIS v1.17 — one-click phone identifier for the shop bench
+"""WHAT PHONE IS THIS v1.18 — one-click phone identifier for the shop bench
 (Python 3.10+, Windows-first, stdlib only).
 
 The problem: a phone comes in with a dead or unreadable screen, no IMEI
@@ -11,8 +11,8 @@ itself, puts the answer on screen in HUGE print, and says it out loud.
 
 No third-party modules. fastboot / adb (Google platform-tools) are
 external executables: found on PATH first, then beside this script.
-No network calls. Nothing is saved anywhere — a phone's info shows on
-screen and is gone when the window closes.
+Update checks use the network. Each newly plugged phone is saved to
+local history on this computer so it remains after disconnect.
 
 Importing this file does not start the GUI; the parsers, the watcher,
 and the speech gating are independently testable headless.
@@ -33,19 +33,22 @@ import shutil
 import socket
 import struct
 import subprocess
+import datetime
 import sys
 import tempfile
 import threading
+import time
 import urllib.request
+import uuid
 import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.17"
+VERSION = "1.18"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
-PRIVACY_LINE = "Nothing is saved — close the window and the phone's info is gone."
+PRIVACY_LINE = "Phone history is saved on this computer."
 
 # Dark Navy Professional palette (same family as the other shop tools).
 BG_APP = "#0B141D"
@@ -60,6 +63,7 @@ WARN = "#FFC24B"
 
 FASTBOOT_HINT = "Dead screen? Hold Volume Down + Power for 10 seconds, then plug in."
 NO_PHONE_TEXT = "No phone found — hold Volume Down + Power, then plug in"
+UNREADABLE_PHONE_TEXT = "Phone plugged in — unlock it and allow USB debugging"
 READING_TEXT = "Reading the phone…"
 TOOLS_MISSING_TEXT = (
     "I can't find fastboot / adb on this computer yet.\n"
@@ -68,6 +72,13 @@ TOOLS_MISSING_TEXT = (
 )
 
 POLL_MS = 2000
+# History session heartbeat: while the app runs it refreshes this
+# often; a restart whose predecessor heartbeat is no older than the
+# stale window is a crash restart (same plug, no duplicate), while a
+# clean exit or an older heartbeat means the app was closed, so a
+# phone present at startup is a new plug (closed-app replug counts).
+SESSION_HEARTBEAT_MS = 5000
+SESSION_STALE_SECONDS = 30.0
 
 # ============================================================================
 # MOTOROLA CODENAME TABLE — fastboot "product" code name -> retail name.
@@ -2609,6 +2620,545 @@ def speak(text, platform_name=None, runner=None, player=None,
 
 
 # ============================================================================
+# Phone history (v1.18) — every newly plugged phone is remembered locally.
+# JSON Lines in the per-user app-data folder, so disconnecting, closing,
+# updating the .pyw, or reinstalling the bundle does not erase it.
+# ============================================================================
+def history_file_path(env=None, system=None, home=None):
+    env = os.environ if env is None else env
+    system = platform.system() if system is None else system
+    home = os.path.expanduser("~") if home is None else home
+    if system == "Windows":
+        base = env.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+        folder = os.path.join(base, "WhatPhoneIsThis")
+    elif system == "Darwin":
+        folder = os.path.join(home, "Library", "Application Support", "WhatPhoneIsThis")
+    else:
+        base = env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+        folder = os.path.join(base, "WhatPhoneIsThis")
+    return os.path.join(folder, "phone-history.jsonl")
+
+
+def history_entry(info, when=None):
+    when = when or datetime.datetime.now().astimezone()
+    return {
+        "plugged_at": when.isoformat(timespec="seconds"),
+        "model": info.model_display or "",
+        "model_number": info.model_number or "",
+        "imei": info.imei or "",
+        "serial": info.serial or "",
+        "source": info.source or "",
+    }
+
+
+def history_state_path(path=None):
+    """Persisted active-plug state beside the history file. Survives a
+    crash restart: same phone still plugged in is the SAME plug, not a
+    new row. Cleared on positively-seen absence, clear, a swap, or a
+    startup after a clean exit / stale session heartbeat (the app was
+    closed, so a present phone is a new plug)."""
+    path = path or history_file_path()
+    folder = os.path.dirname(path)
+    return os.path.join(folder, "phone-history-state.json") if folder else "phone-history-state.json"
+
+
+def _identity(info):
+    return {"serial": str(getattr(info, "serial", "") or "").strip().upper(),
+            "imei": re.sub(r"\D", "", str(getattr(info, "imei", "") or ""))}
+
+
+def _active_ids(active):
+    serials, imeis = set(), set()
+    if isinstance(active, dict):
+        plural = active.get("serials")
+        for v in [active.get("serial")] + (plural if isinstance(plural, list) else []):
+            if isinstance(v, str) and v.strip():
+                serials.add(v.strip().upper())
+        plural = active.get("imeis")
+        for v in [active.get("imei")] + (plural if isinstance(plural, list) else []):
+            if isinstance(v, str) and re.sub(r"\D", "", v):
+                imeis.add(re.sub(r"\D", "", v))
+    return serials, imeis
+
+
+def _same_phone(active, info):
+    if not isinstance(active, dict):
+        return False
+    ident = _identity(info)
+    serials, imeis = _active_ids(active)
+    return bool((ident["serial"] and ident["serial"] in serials)
+                or (ident["imei"] and ident["imei"] in imeis))
+
+
+class _HistoryLock:
+    """Cross-process lock around history+state (two app copies open)."""
+    def __init__(self, path):
+        self._lock_path = (path or history_file_path()) + ".lock"
+        self._fh = None
+    def __enter__(self):
+        folder = os.path.dirname(self._lock_path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        self._fh = open(self._lock_path, "a+")
+        try:
+            if platform.system() == "Windows":
+                import msvcrt
+                msvcrt.locking(self._fh.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        except Exception:
+            pass
+        return self
+    def __exit__(self, *exc):
+        try:
+            if platform.system() == "Windows":
+                import msvcrt
+                self._fh.seek(0)
+                msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        try:
+            self._fh.close()
+        except Exception:
+            pass
+        return False
+
+
+def _valid_pending(pending):
+    return (isinstance(pending, dict)
+            and isinstance(pending.get("plug_id"), str) and bool(pending["plug_id"])
+            and isinstance(pending.get("entry"), dict)
+            and all(isinstance(pending["entry"].get(k, ""), str) for k in
+                    ("plugged_at", "model", "model_number", "imei", "serial", "source")))
+
+
+def _write_history_row(path, entry):
+    """Append one row (fault-injection seam for tests)."""
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+    with open(path, "ab+") as fh:
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() > 0:
+            fh.seek(fh.tell() - 1)
+            if fh.read(1) != b"\n":
+                fh.seek(0, os.SEEK_END)
+                fh.write(b"\n")  # crash-truncated tail, any bytes
+        fh.seek(0, os.SEEK_END)
+        fh.write(line)
+        fh.flush(); os.fsync(fh.fileno())
+
+
+def _row_present(path, plug_id):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(row, dict) and row.get("plug_id") == plug_id:
+                    return True
+    except FileNotFoundError:
+        return False
+    return False
+
+
+def _reconcile_pending(path, active):
+    """Retry a pending row whose first write failed after state save.
+    Returns (active_without_pending, reconciled_bool). Idempotent via
+    plug_id: a row that actually landed before an ambiguous failure is
+    not written twice. Raises if the row still cannot be written, so
+    the pending entry stays in state for the next restart/poll."""
+    if not isinstance(active, dict) or not active.get("pending"):
+        return active, False
+    pending = active["pending"]
+    if not _row_present(path, pending["plug_id"]):
+        _write_history_row(path, pending["entry"])
+    healed = {k: v for k, v in active.items() if k != "pending"}
+    serials, imeis = _active_ids(healed)
+    if serials or imeis:
+        _save_state(path, serials, imeis)
+    else:
+        state = history_state_path(path)
+        if os.path.exists(state):
+            os.remove(state)
+        healed = None
+    return healed, True
+
+
+def _load_active(path):
+    """Active identity dict, None if absent, "corrupt" if the state file
+    exists but is unreadable/invalid (distinguishable from absence)."""
+    state = history_state_path(path)
+    if not os.path.exists(state):
+        return None
+    try:
+        with open(state, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            for key in ("serials", "imeis"):
+                if key in data and not isinstance(data[key], list):
+                    return "corrupt"
+            pending = data.get("pending")
+            if pending is not None and not _valid_pending(pending):
+                return "corrupt"
+            serials, imeis = _active_ids(data)
+            if serials or imeis or pending:
+                return data
+        return "corrupt"
+    except Exception:
+        return "corrupt"
+
+
+def _save_active(path, info, active=None, pending=None):
+    ident = _identity(info) if info is not None else {"serial": "", "imei": ""}
+    serials, imeis = _active_ids(active) if isinstance(active, dict) else (set(), set())
+    if ident["serial"]:
+        serials.add(ident["serial"])
+    if ident["imei"]:
+        imeis.add(ident["imei"])
+    _save_state(path, serials, imeis, pending=pending)
+
+
+def _save_state(path, serials, imeis, pending=None):
+    state_data = {"serial": sorted(serials)[0] if serials else "",
+                  "imei": sorted(imeis)[0] if imeis else "",
+                  "serials": sorted(serials), "imeis": sorted(imeis)}
+    if pending:
+        state_data["pending"] = pending
+    state = history_state_path(path)
+    folder = os.path.dirname(state)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder or ".", prefix=".wpit-state-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state_data, fh)
+            fh.flush(); os.fsync(fh.fileno())
+        os.replace(tmp, state)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+
+
+def history_session_path(path=None):
+    """App-session heartbeat file beside the history file."""
+    path = path or history_file_path()
+    folder = os.path.dirname(path)
+    return (os.path.join(folder, "phone-history-session.json")
+            if folder else "phone-history-session.json")
+
+
+def _load_session(path):
+    """Normalized session dict, None if absent, "corrupt" if present
+    but unreadable/invalid. Sessions map id -> last heartbeat epoch;
+    ended maps cleanly-ended id -> end epoch (tombstones, so a late
+    heartbeat cannot revive a closed copy); clean_closed_at is set
+    only when the last running copy exited cleanly."""
+    state = history_session_path(path)
+    if not os.path.exists(state):
+        return None
+    try:
+        with open(state, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return "corrupt"
+        raw = data.get("sessions", {})
+        if not isinstance(raw, dict):
+            return "corrupt"
+        sessions = {}
+        for sid, beat in raw.items():
+            if (not isinstance(sid, str) or not sid
+                    or isinstance(beat, bool)
+                    or not isinstance(beat, (int, float))
+                    or not math.isfinite(beat)):
+                return "corrupt"
+            sessions[sid] = float(beat)
+        raw_ended = data.get("ended", {})
+        if not isinstance(raw_ended, dict):
+            return "corrupt"
+        ended = {}
+        for sid, at in raw_ended.items():
+            if (not isinstance(sid, str) or not sid
+                    or isinstance(at, bool)
+                    or not isinstance(at, (int, float))
+                    or not math.isfinite(at)):
+                return "corrupt"
+            ended[sid] = float(at)
+        clean = data.get("clean_closed_at")
+        if clean is not None and (isinstance(clean, bool)
+                                  or not isinstance(clean, (int, float))
+                                  or not math.isfinite(clean)):
+            return "corrupt"
+        return {"sessions": sessions, "ended": ended,
+                "clean_closed_at": float(clean) if clean is not None else None}
+    except Exception:
+        return "corrupt"
+
+
+def _recent_beat(beat, now):
+    """Heartbeat counts as alive only inside the stale window on
+    BOTH sides: a beat far in the future is a clock that was fast
+    and got corrected, not a running copy — it must not stick
+    dedupe (or block a clean close) for the whole skew."""
+    return now - SESSION_STALE_SECONDS <= beat <= now + SESSION_STALE_SECONDS
+
+
+def _prune_ended(ended, now):
+    """Tombstones only need to outlive a late heartbeat timer;
+    keep a day, and at most the 32 newest."""
+    kept = {sid: at for sid, at in ended.items() if now - at <= 86400.0}
+    if len(kept) > 32:
+        kept = dict(sorted(kept.items(), key=lambda kv: kv[1])[-32:])
+    return kept
+
+
+def _save_session(path, sessions, clean_closed_at=None, ended=None):
+    state = history_session_path(path)
+    folder = os.path.dirname(state)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder or ".", prefix=".wpit-session-",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"sessions": sessions, "ended": ended or {},
+                       "clean_closed_at": clean_closed_at}, fh)
+            fh.flush(); os.fsync(fh.fileno())
+        os.replace(tmp, state)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+
+
+def _invalidate_active_for_new_session(path):
+    """App was closed: forget the active-plug dedupe so the phone
+    present at startup records as a new plug. A pending unwritten
+    row is preserved — it reconciles before the new row."""
+    active = _load_active(path)
+    if isinstance(active, dict) and active.get("pending"):
+        _save_state(path, set(), set(), pending=active["pending"])
+        return
+    state = history_state_path(path)
+    if os.path.exists(state):
+        os.remove(state)
+
+
+def begin_history_session(path=None, now=None, session_id=None):
+    """Register this app copy as running; return its session id.
+
+    Startup decision, from the predecessor session file:
+    - prior copy exited cleanly, or its heartbeat is stale
+      (> SESSION_STALE_SECONDS): the app was closed, so any active
+      dedupe is invalidated — a phone present now is a NEW plug,
+      which is exactly the closed-app unplug/replug case.
+    - prior heartbeat still recent: crash restart (or another copy
+      is running) — dedupe is preserved, so a continuously
+      connected phone is not duplicated or re-spoken.
+    - no session file (first run / upgrade) or a corrupt one:
+      preserve dedupe (fail safe against duplicates) and heal.
+    Never raises; history must not stop the app opening."""
+    session_id = session_id or uuid.uuid4().hex
+    now = time.time() if now is None else float(now)
+    try:
+        path = path or history_file_path()
+        with _HistoryLock(path):
+            prior = _load_session(path)
+            sessions, ended = {}, {}
+            if isinstance(prior, dict):
+                sessions = {sid: beat for sid, beat in prior["sessions"].items()
+                            if _recent_beat(beat, now)}
+                ended = _prune_ended(prior["ended"], now)
+                clean_closed = (not prior["sessions"]
+                                and prior["clean_closed_at"] is not None)
+                stale = bool(prior["sessions"]) and not sessions
+                if clean_closed or stale:
+                    _invalidate_active_for_new_session(path)
+            ended.pop(session_id, None)  # explicit id reuse = new copy
+            sessions[session_id] = now
+            _save_session(path, sessions, ended=ended)
+    except Exception:
+        pass
+    return session_id
+
+
+def heartbeat_history_session(session_id, path=None, now=None):
+    """Refresh this copy's alive timestamp. Returns False only when
+    this session already ended cleanly (a late beat must not revive
+    a closed session); a missing/corrupt file is healed."""
+    now = time.time() if now is None else float(now)
+    try:
+        path = path or history_file_path()
+        with _HistoryLock(path):
+            prior = _load_session(path)
+            sessions, ended = {}, {}
+            if isinstance(prior, dict):
+                if session_id in prior["ended"]:
+                    return False  # tombstoned: late beat, no revive
+                if (session_id not in prior["sessions"]
+                        and not prior["sessions"]
+                        and prior["clean_closed_at"] is not None):
+                    return False
+                sessions = {sid: beat for sid, beat in prior["sessions"].items()
+                            if _recent_beat(beat, now)}
+                ended = _prune_ended(prior["ended"], now)
+            sessions[session_id] = now
+            _save_session(path, sessions, ended=ended)
+        return True
+    except Exception:
+        return False
+
+
+def end_history_session(session_id, path=None, now=None):
+    """Clean exit: drop this copy; when no copy remains, mark the
+    session cleanly closed so the next startup treats a present
+    phone as a new plug. Idempotent; other running copies keep the
+    session open. Never raises."""
+    now = time.time() if now is None else float(now)
+    try:
+        path = path or history_file_path()
+        with _HistoryLock(path):
+            prior = _load_session(path)
+            sessions = dict(prior["sessions"]) if isinstance(prior, dict) else {}
+            ended = dict(prior["ended"]) if isinstance(prior, dict) else {}
+            sessions.pop(session_id, None)
+            ended.setdefault(session_id, now)  # tombstone vs late beats
+            ended = _prune_ended(ended, now)
+            # A crashed copy's stale (or future-dated) heartbeat does
+            # not keep the session open past this copy's clean exit.
+            sessions = {sid: beat for sid, beat in sessions.items()
+                        if _recent_beat(beat, now)}
+            if sessions:
+                _save_session(path, sessions, ended=ended)
+            else:
+                clean = (prior["clean_closed_at"]
+                         if isinstance(prior, dict)
+                         and prior["clean_closed_at"] is not None else now)
+                _save_session(path, {}, clean_closed_at=clean, ended=ended)
+        return True
+    except Exception:
+        return False
+
+
+HISTORY_PENDING = object()  # append result: row write failed, retry pending
+
+
+def append_phone_history(info, path=None, when=None):
+    """Append one NEW plug; False for same still-connected phone
+    (including after restart / corrupt state), True when row added
+    (including a reconciled pending row), HISTORY_PENDING when the
+    write failed and a pending row remains for retry."""
+    if not _identity(info)["serial"] and not _identity(info)["imei"]:
+        return False
+    pending_saved = False
+    try:
+        path = path or history_file_path()
+        with _HistoryLock(path):
+            active = _load_active(path)
+            if active == "corrupt":
+                # State existed but is unreadable: a plug was active and
+                # absence was never observed. Assume same plug (no
+                # duplicate/re-speak), heal state to this identity.
+                # A different phone swapped in while state was corrupt
+                # records on its next observed replug instead.
+                _save_active(path, info)
+                return False
+            # Pending reconciliation first: a prior plug whose row
+            # write failed after its state save is retried here (same
+            # phone, different phone, or after restart) instead of
+            # being permanently suppressed by the dedupe state.
+            pending_saved = isinstance(active, dict) and bool(active.get("pending"))
+            active, reconciled = _reconcile_pending(path, active)
+            if _same_phone(active, info):
+                _save_active(path, info, active)
+                return reconciled
+            # State first, carrying the pending row: if the row write
+            # then fails, the pending entry survives for retry; if
+            # state cannot be saved, no undedupable row is written.
+            entry = history_entry(info, when)
+            entry["plug_id"] = uuid.uuid4().hex
+            pending = {"plug_id": entry["plug_id"], "entry": entry}
+            _save_active(path, info, pending=pending)
+            pending_saved = True
+            _write_history_row(path, entry)
+            _save_active(path, info)  # clear pending, keep dedupe
+            return True
+    except Exception:
+        # HISTORY_PENDING only when a pending row is actually saved
+        # for retry; unsavable state stays plain False (no row).
+        return HISTORY_PENDING if pending_saved else False
+
+
+def mark_phone_disconnected(path=None):
+    """Poll positively saw no phone: next sighting is a new plug."""
+    try:
+        path = path or history_file_path()
+        with _HistoryLock(path):
+            active = _load_active(path)
+            if isinstance(active, dict) and active.get("pending"):
+                # Unplug must not discard an unwritten row: reconcile
+                # first; if it still fails, keep pending (active ids
+                # dropped) so the next plug/restart retries it.
+                try:
+                    _reconcile_pending(path, active)
+                except Exception:
+                    _save_state(path, set(), set(), pending=active["pending"])
+                    return False
+            state = history_state_path(path)
+            if os.path.exists(state):
+                os.remove(state)
+        return True
+    except Exception:
+        return False
+
+
+def load_phone_history(path=None):
+    """Newest first; corrupt/partial lines are skipped, never fatal."""
+    path = path or history_file_path()
+    rows = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(row, dict):
+                    rows.append({k: str(row.get(k, "") or "") for k in
+                                 ("plugged_at", "model", "model_number",
+                                  "imei", "serial", "source")})
+    except Exception:
+        return []
+    return list(reversed(rows))
+
+
+def clear_phone_history(path=None):
+    try:
+        path = path or history_file_path()
+        with _HistoryLock(path):
+            if os.path.exists(path):
+                os.remove(path)
+            state = history_state_path(path)
+            if os.path.exists(state):
+                os.remove(state)
+        return True
+    except Exception:
+        return False
+
+
+# ============================================================================
 # Watcher — polls for phones, reads new ones, speaks each phone ONCE.
 #
 # Speech gating: a phone is spoken the first time it is seen. Polls that
@@ -2625,73 +3175,185 @@ class PollResult:
 
 class PhoneWatcher:
     def __init__(self, runner=None, tool_finder=None, speaker=None,
-                 tool_dir=None):
+                 tool_dir=None, history_recorder=None,
+                 history_disconnector=None):
         self.runner = runner if runner is not None else default_runner
-        self.tool_finder = tool_finder or (
-            lambda name: find_tool(name, tool_dir=tool_dir))
+        self.tool_finder = tool_finder or (lambda name: find_tool(name, tool_dir=tool_dir))
         self.speaker = speaker or (lambda text: speak(text))
+        self.history_recorder = history_recorder or append_phone_history
+        if history_disconnector is not None:
+            self.history_disconnector = history_disconnector
+        elif history_recorder is None:
+            self.history_disconnector = mark_phone_disconnected
+        else:
+            self.history_disconnector = lambda: None
         self._seen_serials = set()
         self._current_serial = None
+        self._last_info = None
+        self._last_identity = None
+        self._record_unconfirmed = False
 
     def _tools(self):
         return self.tool_finder("fastboot"), self.tool_finder("adb")
 
-    def check(self, speak_new=True):
-        """One poll. Reads a phone the moment one appears."""
+    def _read_any(self):
+        """(info, count, present_unreadable, positively_absent).
+        adb offline/unauthorized is STILL PLUGGED IN, never an unplug.
+        Absence is positive only on successful (rc=0) empty device lists:
+        a tool error/timeout (rc!=0, missing adb header) or a missing
+        door that could hold this phone is UNKNOWN, never absent."""
         fastboot_path, adb_path = self._tools()
-        if (not fastboot_path and not adb_path
-                and platform.system() != "Darwin"):
-            return PollResult(status="tools_missing")
-
-        info, count = None, 0
+        if (not fastboot_path and not adb_path and platform.system() != "Darwin"):
+            return None, 0, False, False
+        info, count, present, doors = None, 0, False, 0
+        unknown = False
+        missing = []
         if fastboot_path:
+            doors += 1
+            try:
+                rc, out, err = self.runner([fastboot_path, "devices"], timeout=10)
+                raw_fb = parse_devices_list((out or "") + "\n" + (err or ""))
+            except Exception:
+                rc, raw_fb = 1, []
+            if rc != 0:
+                unknown = True
+            present = present or bool(raw_fb)
             info, count = read_fastboot(self.runner, fastboot_path)
+            present = present or count > 0
+        else:
+            missing.append("fastboot")
         if info is None and adb_path:
-            info, count = read_adb(self.runner, adb_path)
+            doors += 1
+            try:
+                rc, out, err = self.runner([adb_path, "devices"], timeout=10)
+                text = (out or "") + "\n" + (err or "")
+                raw = parse_devices_list(text)
+                if rc != 0 or "List of devices" not in text:
+                    unknown = True
+            except Exception:
+                raw = []
+                unknown = True
+            present = present or bool(raw)
+            info, adb_count = read_adb(self.runner, adb_path)
+            count = max(count, adb_count, len(raw))
+            present = present or adb_count > 0
+        elif info is None:
+            missing.append("adb")
         if info is None and platform.system() == "Darwin":
-            info, count = read_iphone()
+            info, iphone_count = read_iphone()
+            count = max(count, iphone_count)
+            present = present or iphone_count > 0
+            if not doors:
+                return info, count, present, False
+        if info is None and not present:
+            last_source = getattr(self._last_info, "source", None)
+            # A missing door is unknown if it could hold this phone:
+            # no last phone (restart) or last read came through it.
+            if missing and (last_source is None or last_source in missing):
+                unknown = True
+            if unknown:
+                return None, count, True, False
+        return info, count, present, (info is None and not present)
 
+    def _forget_if_absent(self, positively_absent):
+        if positively_absent:
+            self._seen_serials.clear()
+            self._current_serial = None
+            self._last_info = None
+            self._last_identity = None
+            try:
+                self.history_disconnector()
+            except Exception:
+                pass
+
+    def _unreadable_or_none(self, count, present, absent):
+        if present:
+            if self._last_info is not None:
+                return PollResult(status="current", info=self._last_info, multiple=count > 1)
+            return PollResult(status="unreadable", multiple=count > 1)
+        self._forget_if_absent(absent)
+        return PollResult(status="none")
+
+    def check(self, speak_new=True):
+        fastboot_path, adb_path = self._tools()
+        if (not fastboot_path and not adb_path and platform.system() != "Darwin"):
+            return PollResult(status="tools_missing")
+        info, count, present, absent = self._read_any()
         if info is None:
-            # Phone gone (or never here): forget it so a re-plug re-speaks.
-            if self._current_serial:
-                self._seen_serials.discard(self._current_serial)
-                self._current_serial = None
-            return PollResult(status="none")
-
+            return self._unreadable_or_none(count, present, absent)
         serial = info.serial or info.imei or info.codename
+        if self._current_serial and self._current_serial != serial:
+            self._seen_serials.discard(self._current_serial)
         multiple = count > 1
         if serial and serial not in self._seen_serials:
             self._seen_serials.add(serial)
             self._current_serial = serial
+            self._last_info = info
+            self._last_identity = (info.serial or "", info.imei or "")
+            recorded = None
+            try:
+                recorded = self.history_recorder(info)
+            except Exception:
+                pass
+            if recorded is HISTORY_PENDING:
+                # Row write failed; pending reconciliation retries on
+                # the next poll instead of suppressing this plug.
+                self._record_unconfirmed = True
+                return PollResult(status="current", info=info, multiple=multiple)
+            if recorded is False:
+                return PollResult(status="current", info=info, multiple=multiple)
             if speak_new:
                 try:
                     self.speaker(build_speech_text(info))
                 except Exception:
-                    pass  # speech must never block the display
+                    pass
             return PollResult(status="new", info=info, multiple=multiple)
         self._current_serial = serial
+        self._last_info = info
+        ident = (info.serial or "", info.imei or "")
+        if ident != self._last_identity or self._record_unconfirmed:
+            # Identity drift on a seen phone: recorder dedupes and
+            # unions the new identifier into persisted state. Also
+            # the retry door for a pending row write that failed.
+            self._last_identity = ident
+            recorded = None
+            try:
+                recorded = self.history_recorder(info)
+            except Exception:
+                pass
+            self._record_unconfirmed = recorded is HISTORY_PENDING
+            if recorded is True:
+                if speak_new:
+                    try:
+                        self.speaker(build_speech_text(info))
+                    except Exception:
+                        pass
+                return PollResult(status="new", info=info, multiple=multiple)
         return PollResult(status="current", info=info, multiple=multiple)
 
     def read_now(self):
-        """Manual READ THE PHONE press: re-read for display, no re-speak
-        for a phone that is already on screen."""
         fastboot_path, adb_path = self._tools()
-        if (not fastboot_path and not adb_path
-                and platform.system() != "Darwin"):
+        if (not fastboot_path and not adb_path and platform.system() != "Darwin"):
             return PollResult(status="tools_missing")
-        info, count = None, 0
-        if fastboot_path:
-            info, count = read_fastboot(self.runner, fastboot_path)
-        if info is None and adb_path:
-            info, count = read_adb(self.runner, adb_path)
-        if info is None and platform.system() == "Darwin":
-            info, count = read_iphone()
+        info, count, present, absent = self._read_any()
         if info is None:
-            return PollResult(status="none")
+            return self._unreadable_or_none(count, present, absent)
         serial = info.serial or info.imei or info.codename
+        if self._current_serial and self._current_serial != serial:
+            self._seen_serials.discard(self._current_serial)
+        ident = (info.serial or "", info.imei or "")
+        if serial and (serial not in self._seen_serials or ident != self._last_identity
+                       or self._record_unconfirmed):
+            try:
+                recorded = self.history_recorder(info)
+                self._record_unconfirmed = recorded is HISTORY_PENDING
+            except Exception:
+                pass
         if serial:
             self._seen_serials.add(serial)
             self._current_serial = serial
+            self._last_info = info
+            self._last_identity = ident
         return PollResult(status="current", info=info, multiple=count > 1)
 
 
@@ -2880,6 +3542,10 @@ def final_window_size(win_w, win_h, req_w, req_h, screen_w, screen_h):
 def main():
     import tkinter as tk
 
+    # Session heartbeat first: decides whether a phone already
+    # plugged in is the same plug (crash restart, recent heartbeat)
+    # or a new one (app was closed cleanly / heartbeat stale).
+    session_id = begin_history_session()
     watcher = PhoneWatcher()
     results = queue.Queue()
     busy = {"flag": False}
@@ -3034,9 +3700,53 @@ def main():
                            activebackground="#214A6C",
                            relief="flat", padx=18, pady=6, cursor="hand2")
     update_btn.pack(padx=2, pady=2)
+    history_btn = tk.Button(controls, text="PHONE HISTORY",
+                            font=("Segoe UI", upd_fs, "bold"), width=22,
+                            bg="#16334E", fg=FG_TEXT,
+                            activebackground="#214A6C", relief="flat",
+                            padx=18, pady=6, cursor="hand2")
+    history_btn.pack(pady=sizes["update_wrap_pady"])
     tk.Label(controls, text=f"{PRIVACY_LINE}  {COPYRIGHT_LINE}",
              font=("Segoe UI", 10), bg=BG_APP, fg=FG_DIM).pack(
                  pady=sizes["footer_pady"])
+
+    def show_history():
+        win = tk.Toplevel(root)
+        win.title("PHONE HISTORY")
+        win.configure(bg=BG_APP)
+        win.geometry("980x560")
+        tk.Label(win, text="PHONES PLUGGED IN", font=("Segoe UI", 18, "bold"),
+                 bg=BG_APP, fg=FG_TEXT).pack(pady=(14, 8))
+        frame = tk.Frame(win, bg=BG_APP)
+        frame.pack(fill="both", expand=True, padx=14, pady=6)
+        cols = ("plugged_at", "model", "model_number", "imei", "serial")
+        from tkinter import ttk
+        tree = ttk.Treeview(frame, columns=cols, show="headings")
+        for col, title, width in (
+                ("plugged_at", "DATE / TIME", 190), ("model", "MODEL", 250),
+                ("model_number", "MODEL NUMBER", 150), ("imei", "IMEI", 190),
+                ("serial", "SERIAL", 180)):
+            tree.heading(col, text=title)
+            tree.column(col, width=width, anchor="w")
+        scroll = tk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        def refresh():
+            tree.delete(*tree.get_children())
+            rows = load_phone_history()
+            if not rows:
+                tree.insert("", "end", values=("No phones saved yet", "", "", "", ""))
+            for row in rows:
+                tree.insert("", "end", values=tuple(row[c] for c in cols))
+        refresh()
+        bar = tk.Frame(win, bg=BG_APP)
+        bar.pack(fill="x", padx=14, pady=10)
+        tk.Button(bar, text="REFRESH", command=refresh).pack(side="left")
+        def clear():
+            clear_phone_history(); refresh()
+        tk.Button(bar, text="CLEAR HISTORY", command=clear).pack(side="right")
+    history_btn.config(command=show_history)
 
     def enforce_content_fit():
         """Grow the window to the REAL face, measured by Tk itself.
@@ -3076,7 +3786,7 @@ def main():
             enforce_content_fit()
             return
         if result.info is None:
-            status.config(text=NO_PHONE_TEXT, fg=WARN)
+            status.config(text=(UNREADABLE_PHONE_TEXT if result.status == "unreadable" else NO_PHONE_TEXT), fg=WARN)
             modelnum_value.config(text="—")
             imei_value.config(text="—")
             enforce_content_fit()
@@ -3253,11 +3963,27 @@ def main():
 
     root.after(500, drain_updates)
     root.after(2500, lambda: run_update_check(manual=False))
+    def heartbeat():
+        heartbeat_history_session(session_id)
+        root.after(SESSION_HEARTBEAT_MS, heartbeat)
+
+    def on_close():
+        end_history_session(session_id)
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
     root.after(300, drain)
     root.after(500, drain_heal)
     root.after(800, run_tools_heal)
     root.after(600, poll)
-    root.mainloop()
+    root.after(SESSION_HEARTBEAT_MS, heartbeat)
+    try:
+        root.mainloop()
+    finally:
+        # Clean exit however the window went away; idempotent if
+        # on_close already marked it. A crash/kill skips this, and
+        # the stale heartbeat then governs the next startup.
+        end_history_session(session_id)
 
 
 if __name__ == "__main__":

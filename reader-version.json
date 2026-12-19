@@ -1,7 +1,7 @@
 {
-  "version": "1.17",
+  "version": "1.18",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "513712df0615d36e4bdf8b8f7333f594",
+  "pyw_md5": "a4069085021643c2d5cdbb7ad5945925",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Mac blank-face fix round 2 (2026-12-14, owner field bug): the Mac bundle launcher now also probes versioned Homebrew Pythons (python3.14/3.13/3.12/3.11 under /opt/homebrew/bin and /usr/local/bin) for Tk 8.6+, since the shop Mac mini has only /opt/homebrew/bin/python3.13 with no unversioned python3 - that launcher fix lands via the v1.17 bundle reinstall; this shelf update carries the 1.17 program. Allie voice (recorded clips, offline) remains the main readout voice when the voice-allie clip pack is installed beside the program; Piper/platform voices remain fallback. In-app update swaps the .pyw only - Allie clips arrive via bundle install per machine, then persist across updates. Carries stitch format validation, update refuses missing/bad pyw_md5, serial-letters speech, two-field face (MODEL NUMBER + IMEI), readable CHECK FOR UPDATES button, three-road updater and tools self-heal."
+  "notes": "Phone history log (2026-12-19): PHONE HISTORY button, newest-first local log date/time model model-number IMEI serial, persists after disconnect in per-user app data Mac+PC, clear history. Session-visit semantics (owner option 1): reopening app after clean close counts new counter visit/new row even if phone stayed plugged. Allie voice clips persist from bundle install; in-app update swaps .pyw only."
 }
