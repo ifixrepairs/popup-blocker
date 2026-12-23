@@ -1,4 +1,4 @@
-"""WHAT PHONE IS THIS v1.21 — one-click phone identifier for the shop bench
+"""WHAT PHONE IS THIS v1.22 — one-click phone identifier for the shop bench
 (Python 3.10+, Windows-first, stdlib only).
 
 The problem: a phone comes in with a dead or unreadable screen, no IMEI
@@ -44,7 +44,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.21"
+VERSION = "1.22"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
@@ -334,12 +334,17 @@ def samsung_download_device(devices):
     PID 685D is the proof; a name saying download/odin with the
     Samsung vendor id also counts (driver renames happen)."""
     for dev in devices or []:
-        if dev.get("vid") != SAMSUNG_VENDOR_ID:
-            continue
-        if dev.get("pid") == SAMSUNG_DOWNLOAD_PID:
-            return dev
         name = (dev.get("name") or "").lower()
-        if "download" in name or "odin" in name:
+        raw = (dev.get("raw") or "").lower()
+        if dev.get("vid") == SAMSUNG_VENDOR_ID:
+            if dev.get("pid") == SAMSUNG_DOWNLOAD_PID:
+                return dev
+            if any(k in name+raw for k in ("download","odin","samsung_android","gadget serial")):
+                return dev
+            # v1.22 broader: any Samsung VID with non-normal PID
+            if dev.get("pid") and dev.get("pid") not in SAMSUNG_NORMAL_PIDS:
+                return dev
+        if "samsung" in name and any(k in name+raw for k in ("download","odin")):
             return dev
     return None
 
@@ -385,12 +390,26 @@ def read_samsung_download(runner, system=None):
             rc, out, err = runner(
                 ["system_profiler", "SPUSBDataType", "-json"], timeout=15)
             devices = parse_macos_usb(out)
+            if not devices:
+                rc2,out2,err2=runner(["ioreg","-p","IOUSB","-l","-w","0"],timeout=15)
+                devices=parse_macos_usb(out2) or parse_lsusb(out2)
+                # ioreg text: look for Samsung vendor 1256 decimal = 0x04e8
+                if not devices and ("1256" in out2 or "Samsung" in out2):
+                    devices=[_usb_device("Samsung download (ioreg)","","04e8","685d",out2[:500])]
         else:
             rc, out, err = runner(["lsusb"], timeout=10)
             devices = parse_lsusb(out)
     except Exception:
         return None, 0
     dev = samsung_download_device(devices)
+    try:
+        import os, time
+        d=os.path.expanduser("~/Library/Application Support/WhatPhoneIsThis") if system=="Darwin" else os.path.expanduser("~/.whatphoneisthis")
+        os.makedirs(d,exist_ok=True)
+        with open(os.path.join(d,"usb-debug.log"),"a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} system={system} devices={devices} matched={dev}\n")
+    except Exception:
+        pass
     if dev is None:
         return None, 0
     return samsung_info_from_usb(dev), 1
