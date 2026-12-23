@@ -1,7 +1,7 @@
 {
-  "version": "1.19",
+  "version": "1.20",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "2afc29f881b3a29b31807eb9bba0b1b7",
+  "pyw_md5": "1c9f42c33b90a277d16a32e68daa68b0",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Phone history log (2026-12-19): PHONE HISTORY button, newest-first local log date/time model model-number IMEI serial, persists after disconnect in per-user app data Mac+PC, clear history. Session-visit semantics (owner option 1): reopening app after clean close counts new counter visit/new row even if phone stayed plugged. Allie voice clips persist from bundle install; in-app update swaps .pyw only."
+  "notes": "Samsung broken-screen ID (2026-12-23): blind download-mode guide (hold Volume Up+Down, plug cable, Volume Up once), USB download-mode watcher beeps/flashes DOWNLOAD MODE FOUND, SM model to friendly name (A23 5G), serial/history. In-app update swaps .pyw only."
 }
