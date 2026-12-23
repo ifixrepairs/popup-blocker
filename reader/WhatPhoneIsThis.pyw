@@ -1,4 +1,4 @@
-"""WHAT PHONE IS THIS v1.18 — one-click phone identifier for the shop bench
+"""WHAT PHONE IS THIS v1.19 — one-click phone identifier for the shop bench
 (Python 3.10+, Windows-first, stdlib only).
 
 The problem: a phone comes in with a dead or unreadable screen, no IMEI
@@ -44,7 +44,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.18"
+VERSION = "1.19"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
@@ -1978,6 +1978,20 @@ LOGO_PNG_B64 = (
 
 UPDATE_MANIFEST_URL = ("https://raw.githubusercontent.com/ifixrepairs/"
                        "popup-blocker/main/reader-version.json")
+# v1.19 FIELD FIX (owner 2026-12-22: update check says "no
+# connection" every time, even on Wi-Fi, v1.17 Mac): the manifest
+# fetch had ONE road (raw.githubusercontent) while the payload
+# already walked three. If that one host is blocked/slow/cert-
+# broken on the shop Mac, the check can never succeed and the UI
+# misleadingly says "no connection". Walk the same mirrors for
+# the manifest too.
+UPDATE_MANIFEST_ROADS = (
+    UPDATE_MANIFEST_URL,
+    "https://github.com/ifixrepairs/popup-blocker/raw/refs/heads/"
+    "main/reader-version.json",
+    "https://cdn.jsdelivr.net/gh/ifixrepairs/popup-blocker@main/"
+    "reader-version.json",
+)
 
 
 def parse_version_tuple(text):
@@ -1988,10 +2002,37 @@ def parse_version_tuple(text):
     return tuple(out) or (0,)
 
 
+def _ssl_context():
+    """TLS context that works on Mac python.org/Homebrew builds.
+
+    Those interpreters often ship OpenSSL with no CA bundle wired
+    up, so every https fetch dies CERTIFICATE_VERIFY_FAILED and
+    the UI reported it as "no connection" (owner field case
+    2026-12-22). Prefer certifi when present, then the macOS
+    system bundle, then the stdlib default. Verification stays ON.
+    """
+    import ssl
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        pass
+    for cafile in ("/etc/ssl/cert.pem",
+                   "/opt/homebrew/etc/openssl@3/cert.pem",
+                   "/usr/local/etc/openssl@3/cert.pem"):
+        if os.path.exists(cafile):
+            try:
+                return ssl.create_default_context(cafile=cafile)
+            except Exception:
+                pass
+    return ssl.create_default_context()
+
+
 def _fetch_bytes(url, timeout=10):
     req = urllib.request.Request(
         url, headers={"User-Agent": "WhatPhoneIsThis/" + VERSION})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout,
+                                context=_ssl_context()) as resp:
         return resp.read()
 
 
@@ -2003,15 +2044,19 @@ def fetch_update_manifest(fetcher=None):
     asking twice costs nothing and saves a needless dead end.
     """
     fetch = fetcher or _fetch_bytes
-    for _attempt in range(2):
-        try:
-            raw = fetch(UPDATE_MANIFEST_URL, timeout=10)
-            data = json.loads(raw.decode("utf-8"))
-            if (isinstance(data, dict) and data.get("version")
-                    and data.get("pyw_url")):
-                return data
-        except Exception:
-            pass
+    # v1.19: walk every manifest road, two tries each. A bad-JSON
+    # or error answer moves to the next road instead of giving up.
+    for road in UPDATE_MANIFEST_ROADS:
+        for _attempt in range(2):
+            try:
+                raw = fetch(road, timeout=10)
+                data = json.loads(raw.decode("utf-8"))
+                if (isinstance(data, dict) and data.get("version")
+                        and data.get("pyw_url")):
+                    return data
+                break  # answered but unusable: next road
+            except Exception:
+                pass
     return None
 
 
