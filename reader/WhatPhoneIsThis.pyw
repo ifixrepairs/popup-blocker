@@ -1,4 +1,4 @@
-"""WHAT PHONE IS THIS v1.20 — one-click phone identifier for the shop bench
+"""WHAT PHONE IS THIS v1.21 — one-click phone identifier for the shop bench
 (Python 3.10+, Windows-first, stdlib only).
 
 The problem: a phone comes in with a dead or unreadable screen, no IMEI
@@ -44,7 +44,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.20"
+VERSION = "1.21"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
@@ -236,10 +236,20 @@ SAMSUNG_DOWNLOAD_PID = "685d"   # Odin / download mode
 SAMSUNG_NORMAL_PIDS = {"6860", "6865", "6866", "6877"}
 
 
+def _usb_id(value):
+    # macOS system_profiler: vendor_id is "0x04e8  (Samsung Electronics
+    # Co., Ltd.)" — name in parentheses. Exact compare failed in field
+    # v1.20 (A23 download mode invisible on Mac). Extract hex only.
+    m = re.search(r"0x([0-9a-fA-F]{4})", str(value or ""))
+    if m:
+        return m.group(1).lower()
+    m = re.search(r"\b([0-9a-fA-F]{4})\b", str(value or ""))
+    return m.group(1).lower() if m else ""
+
+
 def _usb_device(name="", serial="", vid="", pid="", raw=""):
     return {"name": name or "", "serial": serial or "",
-            "vid": (vid or "").lower().replace("0x", ""),
-            "pid": (pid or "").lower().replace("0x", ""),
+            "vid": _usb_id(vid), "pid": _usb_id(pid),
             "raw": raw or ""}
 
 
