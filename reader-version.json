@@ -1,7 +1,7 @@
 {
-  "version": "1.18",
+  "version": "1.19",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "a4069085021643c2d5cdbb7ad5945925",
+  "pyw_md5": "2afc29f881b3a29b31807eb9bba0b1b7",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
   "notes": "Phone history log (2026-12-19): PHONE HISTORY button, newest-first local log date/time model model-number IMEI serial, persists after disconnect in per-user app data Mac+PC, clear history. Session-visit semantics (owner option 1): reopening app after clean close counts new counter visit/new row even if phone stayed plugged. Allie voice clips persist from bundle install; in-app update swaps .pyw only."
 }
