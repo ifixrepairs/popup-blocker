@@ -1,7 +1,7 @@
 {
-  "version": "1.21",
+  "version": "1.22",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "9fb8f7ddfd3c72f39a843ab2b36eea5b",
+  "pyw_md5": "ca04111c07d2a39d445fb6378b9aaf09",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Samsung download-mode Mac fix (2026-12-23): system_profiler vendor id format parsed correctly so download-mode Samsung is seen on Mac; blind guide, DOWNLOAD MODE FOUND beep, SM model friendly name, serial/history. In-app update swaps .pyw only."
+  "notes": "Samsung download-mode Mac broader detection (2026-12-23): any Samsung vendor id with non-normal product id counts, ioreg fallback when system_profiler finds nothing, usb-debug.log written; blind guide, DOWNLOAD MODE FOUND beep, SM model friendly name, serial/history. In-app update swaps .pyw only."
 }
