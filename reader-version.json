@@ -1,7 +1,7 @@
 {
-  "version": "1.20",
+  "version": "1.21",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "1c9f42c33b90a277d16a32e68daa68b0",
+  "pyw_md5": "9fb8f7ddfd3c72f39a843ab2b36eea5b",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Samsung broken-screen ID (2026-12-23): blind download-mode guide (hold Volume Up+Down, plug cable, Volume Up once), USB download-mode watcher beeps/flashes DOWNLOAD MODE FOUND, SM model to friendly name (A23 5G), serial/history. In-app update swaps .pyw only."
+  "notes": "Samsung download-mode Mac fix (2026-12-23): system_profiler vendor id format parsed correctly so download-mode Samsung is seen on Mac; blind guide, DOWNLOAD MODE FOUND beep, SM model friendly name, serial/history. In-app update swaps .pyw only."
 }
