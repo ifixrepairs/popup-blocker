@@ -1,7 +1,7 @@
 {
-  "version": "1.22",
+  "version": "1.23",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "ca04111c07d2a39d445fb6378b9aaf09",
+  "pyw_md5": "7d752a2fbdb5fcd21ef1b4ff41444f54",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Samsung download-mode Mac broader detection (2026-12-23): any Samsung vendor id with non-normal product id counts, ioreg fallback when system_profiler finds nothing, usb-debug.log written; blind guide, DOWNLOAD MODE FOUND beep, SM model friendly name, serial/history. In-app update swaps .pyw only."
+  "notes": "Samsung download-mode fix (2026-12-24): USB download check runs first before adb/fastboot, both system_profiler and ioreg checked every poll with real ioreg parsing, usb-debug.log always written. Blind guide, DOWNLOAD MODE FOUND beep, SM model friendly name, serial/history. In-app update swaps .pyw only."
 }
