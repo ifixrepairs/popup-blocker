@@ -44,7 +44,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.23"
+VERSION = "1.24"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
@@ -400,12 +400,40 @@ def usb_debug_log(message, system=None):
     ENTRY and on every exception — v1.22 only logged after a clean
     enumeration, so a hung/failed door left no file at all and the
     field failure (Mac 27, 2026-12-24) was undiagnosable."""
+    line = "%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message)
     try:
         path = usb_debug_log_path(system)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
-            fh.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"),
-                                   message))
+            fh.write(line)
+        return True
+    except Exception:
+        pass
+    # v1.24 fallback: beside the script itself. If the app-data
+    # folder write is failing silently (the Mac 27 mystery: history
+    # session writes there, usb-debug.log never appeared), the log
+    # still lands somewhere findable instead of vanishing.
+    try:
+        with open(os.path.join(script_dir(), "usb-debug.log"),
+                  "a", encoding="utf-8") as fh:
+            fh.write(line)
+        return True
+    except Exception:
+        return False
+
+
+def startup_debug_log():
+    """v1.24: one line at every launch proving WHICH copy is running
+    (version, script path, interpreter, HOME, cwd, log path). Field
+    2026-12-24 Mac 27: payload on disk was v1.23, face still said
+    TAP TO UPDATE v1.23, and no usb-debug.log ever appeared — with
+    no startup line there was no way to prove what actually ran."""
+    try:
+        usb_debug_log(
+            "STARTUP version=%s file=%s exe=%s home=%s cwd=%s log=%s"
+            % (VERSION, os.path.abspath(globals().get("__file__") or "?"), sys.executable,
+               os.path.expanduser("~"), os.getcwd(),
+               usb_debug_log_path()))
     except Exception:
         pass
 
@@ -3666,7 +3694,8 @@ class PhoneWatcher:
         Absence is positive only on successful (rc=0) empty device lists:
         a tool error/timeout (rc!=0, missing adb header) or a missing
         door that could hold this phone is UNKNOWN, never absent."""
-        fastboot_path, adb_path = self._tools()
+        usb_debug_log("_read_any enter")
+        self._tools_missing = False
         info, count, present, doors = None, 0, False, 0
         unknown = False
         missing = []
@@ -3685,6 +3714,11 @@ class PhoneWatcher:
             dl_info, dl_count = None, 0
         if dl_info is not None:
             return dl_info, max(1, dl_count), True, False
+        fastboot_path, adb_path = self._tools()
+        if (not fastboot_path and not adb_path
+                and platform.system() not in ("Darwin", "Windows")):
+            self._tools_missing = True
+            return None, 0, False, False
         if fastboot_path:
             doors += 1
             try:
@@ -3752,12 +3786,11 @@ class PhoneWatcher:
         return PollResult(status="none")
 
     def check(self, speak_new=True):
-        fastboot_path, adb_path = self._tools()
-        if (not fastboot_path and not adb_path
-                and platform.system() not in ("Darwin", "Windows")):
-            return PollResult(status="tools_missing")
+        usb_debug_log("check enter version=%s" % VERSION)
         info, count, present, absent = self._read_any()
         if info is None:
+            if getattr(self, "_tools_missing", False):
+                return PollResult(status="tools_missing")
             return self._unreadable_or_none(count, present, absent)
         if (info.source == "adb-unauthorized" and self._last_info is not None
                 and self._last_info.source != "adb-unauthorized"
@@ -3827,12 +3860,11 @@ class PhoneWatcher:
         return PollResult(status="current", info=info, multiple=multiple)
 
     def read_now(self):
-        fastboot_path, adb_path = self._tools()
-        if (not fastboot_path and not adb_path
-                and platform.system() not in ("Darwin", "Windows")):
-            return PollResult(status="tools_missing")
+        usb_debug_log("read_now enter version=%s" % VERSION)
         info, count, present, absent = self._read_any()
         if info is None:
+            if getattr(self, "_tools_missing", False):
+                return PollResult(status="tools_missing")
             return self._unreadable_or_none(count, present, absent)
         if (info.source == "adb-unauthorized" and self._last_info is not None
                 and self._last_info.source != "adb-unauthorized"
@@ -4048,10 +4080,11 @@ def main():
     # Session heartbeat first: decides whether a phone already
     # plugged in is the same plug (crash restart, recent heartbeat)
     # or a new one (app was closed cleanly / heartbeat stale).
+    startup_debug_log()
     session_id = begin_history_session()
     watcher = PhoneWatcher()
     results = queue.Queue()
-    busy = {"flag": False}
+    busy = {"flag": False, "since": 0.0}
     # Self-healing tools (v1.11): idle | getting | ready | failed.
     heal = {"state": "idle"}
     heal_q = queue.Queue()
@@ -4070,7 +4103,7 @@ def main():
             pass
 
     root = tk.Tk()
-    root.title("WHAT PHONE IS THIS")
+    root.title("WHAT PHONE IS THIS v" + VERSION)
     root.configure(bg=BG_APP)
     screen_w = root.winfo_screenwidth()
     screen_h = root.winfo_screenheight()
@@ -4333,15 +4366,26 @@ def main():
 
     def run_check(manual):
         if busy["flag"]:
-            return
+            # v1.24: a stuck busy flag silently ate every poll and
+            # READ press in the field. Log it, and after 30s force
+            # the door open again instead of staying dead forever.
+            stuck = time.time() - busy.get("since", 0.0)
+            usb_debug_log("run_check busy manual=%s stuck=%.1fs"
+                          % (manual, stuck))
+            if stuck < 30:
+                return
+            busy["flag"] = False
         busy["flag"] = True
+        busy["since"] = time.time()
+        usb_debug_log("run_check start manual=%s" % manual)
         if manual:
             status.config(text=READING_TEXT, fg=ACCENT)
 
         def work():
             try:
                 result = watcher.read_now() if manual else watcher.check()
-            except Exception:
+            except Exception as exc:
+                usb_debug_log("run_check EXCEPTION %r" % (exc,))
                 result = PollResult(status="none")
             results.put((result, manual))
             busy["flag"] = False
