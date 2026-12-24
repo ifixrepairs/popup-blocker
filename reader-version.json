@@ -1,7 +1,7 @@
 {
-  "version": "1.23",
+  "version": "1.24",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "7d752a2fbdb5fcd21ef1b4ff41444f54",
+  "pyw_md5": "132f51b1eaafb0e8a3c4ee4b411a770d",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Samsung download-mode fix (2026-12-24): USB download check runs first before adb/fastboot, both system_profiler and ioreg checked every poll with real ioreg parsing, usb-debug.log always written. Blind guide, DOWNLOAD MODE FOUND beep, SM model friendly name, serial/history. In-app update swaps .pyw only."
+  "notes": "Samsung download-mode fix (2026-12-24): startup/version proof, USB door before any tool lookup, entry logging, busy-stuck recovery, log fallback beside script. Blind guide, DOWNLOAD MODE FOUND beep, SM model friendly name, serial/history. In-app update swaps .pyw only."
 }
