@@ -1,7 +1,7 @@
 {
-  "version": "1.24",
+  "version": "1.25",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "132f51b1eaafb0e8a3c4ee4b411a770d",
+  "pyw_md5": "ef8c6b461eeb6a55e2c2fbb5130d008f",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Samsung download-mode fix (2026-12-24): startup/version proof, USB door before any tool lookup, entry logging, busy-stuck recovery, log fallback beside script. Blind guide, DOWNLOAD MODE FOUND beep, SM model friendly name, serial/history. In-app update swaps .pyw only."
+  "notes": "Samsung cancelled by owner (2026-12-24): back to original pre-Samsung v1.19 reader, version 1.25, title shows version. In-app update swaps .pyw only."
 }
