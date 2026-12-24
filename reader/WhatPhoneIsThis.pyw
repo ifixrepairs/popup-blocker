@@ -1,4 +1,4 @@
-"""WHAT PHONE IS THIS v1.22 — one-click phone identifier for the shop bench
+"""WHAT PHONE IS THIS v1.23 — one-click phone identifier for the shop bench
 (Python 3.10+, Windows-first, stdlib only).
 
 The problem: a phone comes in with a dead or unreadable screen, no IMEI
@@ -44,7 +44,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.22"
+VERSION = "1.23"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
@@ -329,6 +329,87 @@ def parse_lsusb(text):
     return devices
 
 
+
+def parse_ioreg_usb(text):
+    """Parse `ioreg -p IOUSB -l -w 0` text into USB dicts.
+
+    Real ioreg prints one node per device, e.g.
+        +-o SAMSUNG_Android@14100000  <class IOUSBHostDevice, ...>
+          {
+            "idProduct" = 26717
+            "idVendor" = 1256
+            "USB Product Name" = "SAMSUNG_Android"
+            "USB Serial Number" = "R5CX123456A"
+            "USB Vendor Name" = "SAMSUNG"
+          }
+    idVendor/idProduct are DECIMAL (1256=0x04e8, 26717=0x685d).
+    v1.22 fed this text to the JSON/lsusb parsers, which both return
+    [] for it, then guessed a device from the bare string "1256".
+    """
+    devices = []
+    if not text:
+        return devices
+    # Split into per-node chunks at each "+-o " tree line.
+    chunks = re.split(r"(?m)^[ |]*\+-o\s+", str(text))
+    for chunk in chunks:
+        vm = re.search(r'"idVendor"\s*=\s*(\d+)', chunk)
+        pm = re.search(r'"idProduct"\s*=\s*(\d+)', chunk)
+        if not vm or not pm:
+            continue
+        def _str_field(*keys):
+            for key in keys:
+                m = re.search(r'"%s"\s*=\s*"([^"]*)"' % re.escape(key),
+                              chunk)
+                if m and m.group(1):
+                    return m.group(1)
+            return ""
+        name = _str_field("USB Product Name", "kUSBProductString",
+                          "Product Name")
+        if not name:
+            # Node title is the first token of the chunk.
+            name = chunk.strip().split("@")[0].split()[0] if chunk.strip() else ""
+        serial = _str_field("USB Serial Number", "kUSBSerialNumberString",
+                            "Serial Number", "USB Serial")
+        vendor_name = _str_field("USB Vendor Name", "kUSBVendorString")
+        raw = " ".join(x for x in (name, vendor_name, serial) if x)
+        devices.append(_usb_device(
+            name, serial,
+            "%04x" % int(vm.group(1)), "%04x" % int(pm.group(1)), raw))
+    return devices
+
+
+def usb_debug_log_path(system=None):
+    override = os.environ.get("WHATPHONE_USB_DEBUG_LOG")
+    if override:
+        return override
+    system = system if system is not None else platform.system()
+    if system == "Darwin":
+        base = os.path.expanduser(
+            "~/Library/Application Support/WhatPhoneIsThis")
+    elif system == "Windows":
+        base = os.path.join(
+            os.environ.get("LOCALAPPDATA")
+            or os.path.expanduser("~/AppData/Local"), "WhatPhoneIsThis")
+    else:
+        base = os.path.expanduser("~/.whatphoneisthis")
+    return os.path.join(base, "usb-debug.log")
+
+
+def usb_debug_log(message, system=None):
+    """Append one line to usb-debug.log; never raises. v1.23 logs at
+    ENTRY and on every exception — v1.22 only logged after a clean
+    enumeration, so a hung/failed door left no file at all and the
+    field failure (Mac 27, 2026-12-24) was undiagnosable."""
+    try:
+        path = usb_debug_log_path(system)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"),
+                                   message))
+    except Exception:
+        pass
+
+
 def samsung_download_device(devices):
     """The Samsung download-mode device from a USB list, or None.
     PID 685D is the proof; a name saying download/odin with the
@@ -374,8 +455,12 @@ def samsung_info_from_usb(dev):
 def read_samsung_download(runner, system=None):
     """Watch USB for a Samsung in download mode. Returns
     (PhoneInfo|None, count). Best-effort door: any enumeration
-    failure is simply 'not seen', never an error state."""
+    failure is simply 'not seen', never an error state — but v1.23
+    logs entry, each command result, and every exception to
+    usb-debug.log so 'not seen' is diagnosable in the field."""
     system = system if system is not None else platform.system()
+    usb_debug_log("enter system=%s version=%s" % (system, VERSION), system)
+    devices = []
     try:
         if system == "Windows":
             script = ("Get-PnpDevice -PresentOnly | "
@@ -385,31 +470,46 @@ def read_samsung_download(runner, system=None):
             rc, out, err = runner(
                 ["powershell", "-NoProfile", "-NonInteractive",
                  "-Command", script], timeout=15)
+            usb_debug_log("powershell rc=%s out_len=%d err=%r"
+                          % (rc, len(out or ""), (err or "")[:200]), system)
             devices = parse_windows_pnp(out)
         elif system == "Darwin":
+            # BOTH doors, every poll, merged. v1.22 only ran ioreg
+            # when system_profiler returned NO devices at all — on a
+            # real Mac the profiler always lists hubs/keyboards, so
+            # the ioreg door never ran, and a download-mode phone
+            # the profiler missed was invisible.
             rc, out, err = runner(
-                ["system_profiler", "SPUSBDataType", "-json"], timeout=15)
-            devices = parse_macos_usb(out)
-            if not devices:
-                rc2,out2,err2=runner(["ioreg","-p","IOUSB","-l","-w","0"],timeout=15)
-                devices=parse_macos_usb(out2) or parse_lsusb(out2)
-                # ioreg text: look for Samsung vendor 1256 decimal = 0x04e8
-                if not devices and ("1256" in out2 or "Samsung" in out2):
-                    devices=[_usb_device("Samsung download (ioreg)","","04e8","685d",out2[:500])]
+                ["system_profiler", "SPUSBDataType", "-json"], timeout=10)
+            prof = parse_macos_usb(out)
+            usb_debug_log(
+                "system_profiler rc=%s out_len=%d devices=%d err=%r"
+                % (rc, len(out or ""), len(prof), (err or "")[:200]),
+                system)
+            rc2, out2, err2 = runner(
+                ["ioreg", "-p", "IOUSB", "-l", "-w", "0"], timeout=10)
+            ioreg_devs = parse_ioreg_usb(out2)
+            usb_debug_log(
+                "ioreg rc=%s out_len=%d devices=%d err=%r"
+                % (rc2, len(out2 or ""), len(ioreg_devs),
+                   (err2 or "")[:200]), system)
+            seen = set()
+            for dev in prof + ioreg_devs:
+                key = (dev.get("vid"), dev.get("pid"),
+                       dev.get("serial"), dev.get("name"))
+                if key not in seen:
+                    seen.add(key)
+                    devices.append(dev)
         else:
             rc, out, err = runner(["lsusb"], timeout=10)
+            usb_debug_log("lsusb rc=%s out_len=%d err=%r"
+                          % (rc, len(out or ""), (err or "")[:200]), system)
             devices = parse_lsusb(out)
-    except Exception:
+    except Exception as exc:
+        usb_debug_log("EXCEPTION %r" % (exc,), system)
         return None, 0
     dev = samsung_download_device(devices)
-    try:
-        import os, time
-        d=os.path.expanduser("~/Library/Application Support/WhatPhoneIsThis") if system=="Darwin" else os.path.expanduser("~/.whatphoneisthis")
-        os.makedirs(d,exist_ok=True)
-        with open(os.path.join(d,"usb-debug.log"),"a") as f:
-            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} system={system} devices={devices} matched={dev}\n")
-    except Exception:
-        pass
+    usb_debug_log("devices=%r matched=%r" % (devices, dev), system)
     if dev is None:
         return None, 0
     return samsung_info_from_usb(dev), 1
@@ -3570,6 +3670,21 @@ class PhoneWatcher:
         info, count, present, doors = None, 0, False, 0
         unknown = False
         missing = []
+        # v1.23: blind Samsung door FIRST, immediately. v1.22 ran it
+        # only after fastboot+adb; each of those doors can burn
+        # 10s+ timeouts (devices listed twice per poll), the GUI
+        # busy flag then dropped the manual READ press, and the
+        # Samsung check — and its debug log — never happened
+        # (Mac 27 field failure, 2026-12-24). A download-mode
+        # Samsung cannot also be an adb/fastboot phone, so finding
+        # it first loses nothing; not finding it falls through to
+        # the normal doors unchanged.
+        try:
+            dl_info, dl_count = self.usb_reader()
+        except Exception:
+            dl_info, dl_count = None, 0
+        if dl_info is not None:
+            return dl_info, max(1, dl_count), True, False
         if fastboot_path:
             doors += 1
             try:
@@ -3601,19 +3716,6 @@ class PhoneWatcher:
             present = present or adb_count > 0
         elif info is None:
             missing.append("adb")
-        if info is None or getattr(info, "source", "") == "adb-unauthorized":
-            # Blind Samsung door: download-mode USB appearing is the
-            # shout moment. It outranks an unauthorized adb sighting
-            # of (presumably) the same phone. Enumeration failure is
-            # "not seen", never unknown/absent evidence.
-            try:
-                dl_info, dl_count = self.usb_reader()
-            except Exception:
-                dl_info, dl_count = None, 0
-            if dl_info is not None:
-                info = dl_info
-                count = max(count, dl_count)
-                present = True
         if info is None and platform.system() == "Darwin":
             info, iphone_count = read_iphone()
             count = max(count, iphone_count)
