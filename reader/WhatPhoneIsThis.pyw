@@ -1,4 +1,4 @@
-"""WHAT PHONE IS THIS v1.23 — one-click phone identifier for the shop bench
+"""WHAT PHONE IS THIS v1.25 — one-click phone identifier for the shop bench
 (Python 3.10+, Windows-first, stdlib only).
 
 The problem: a phone comes in with a dead or unreadable screen, no IMEI
@@ -44,7 +44,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.24"
+VERSION = "1.25"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
@@ -62,18 +62,7 @@ GOOD = "#39D98A"
 WARN = "#FFC24B"
 
 FASTBOOT_HINT = "Dead screen? Hold Volume Down + Power for 10 seconds, then plug in."
-# v1.20 blind Samsung guide (owner case 2026-12-23: A23 5G, broken
-# screen, serial/IMEI scratched off the back — he cannot SEE download
-# mode, so the app watches USB and shouts when it appears).
-SAMSUNG_BLIND_HINT = (
-    "Samsung broken screen? Do it blind: 1) Plug the cable in. "
-    "2) Hold Volume Down + Power for 10 seconds. 3) Let go, then "
-    "press Volume Up once. Wait — I watch USB and shout "
-    "DOWNLOAD MODE FOUND. No luck? Unplug, hold Volume Up + "
-    "Volume Down, plug the cable in while holding, then press "
-    "Volume Up once.")
-NO_PHONE_TEXT = ("No phone found. Moto: hold Volume Down + Power, then plug in.\n"
-                 + SAMSUNG_BLIND_HINT)
+NO_PHONE_TEXT = "No phone found — hold Volume Down + Power, then plug in"
 UNREADABLE_PHONE_TEXT = "Phone plugged in — unlock it and allow USB debugging"
 READING_TEXT = "Reading the phone…"
 TOOLS_MISSING_TEXT = (
@@ -157,390 +146,6 @@ def lookup_codename(codename):
     if not codename:
         return None
     return MOTO_CODENAMES.get(str(codename).strip().lower())
-
-
-
-# ============================================================================
-# SAMSUNG (v1.20) — broken-screen identification.
-#
-# Doors, in order of what they can prove:
-# 1. adb authorized (USB debugging allowed): getprop gives the SM-
-#    model number, serial, Android version; IMEI when the phone
-#    answers the guarded parcel/property reads. Never guessed.
-# 2. Download mode USB (VID 04E8, PID 685D): appears blind after
-#    Volume Down + Power, then Volume Up. The USB descriptor gives
-#    the serial and SOMETIMES the SM- model in its name; when the
-#    descriptor carries no model we say so plainly instead of
-#    inventing one (the download screen's PRODUCT NAME line, if a
-#    test screen is fitted, is the model).
-# 3. adb unauthorized: serial only, plus the Allow instruction.
-# No PIN bypass, no lock exploitation — identification only.
-# ============================================================================
-SAMSUNG_MODELS = {
-    # Galaxy A series (US variants first — shop counter stock)
-    "SM-A015U": "Galaxy A01", "SM-A025U": "Galaxy A02s",
-    "SM-A037U": "Galaxy A03s", "SM-A032U": "Galaxy A03 Core",
-    "SM-A125U": "Galaxy A12", "SM-A135U": "Galaxy A13 5G",
-    "SM-A136U": "Galaxy A13 5G", "SM-A146U": "Galaxy A14 5G",
-    "SM-A156U": "Galaxy A15 5G", "SM-A166U": "Galaxy A16 5G",
-    "SM-A205U": "Galaxy A20", "SM-A215U": "Galaxy A21",
-    "SM-A226B": "Galaxy A22 5G", "SM-A236U": "Galaxy A23 5G",
-    "SM-A236V": "Galaxy A23 5G", "SM-A236B": "Galaxy A23 5G",
-    "SM-A236E": "Galaxy A23 5G", "SM-A236W": "Galaxy A23 5G",
-    "SM-A256U": "Galaxy A25 5G", "SM-A326U": "Galaxy A32 5G",
-    "SM-A426U": "Galaxy A42 5G", "SM-A536U": "Galaxy A53 5G",
-    "SM-A546U": "Galaxy A54 5G", "SM-A716U": "Galaxy A71 5G",
-    "SM-S102DL": "Galaxy A10e", "SM-S115DL": "Galaxy A11",
-    "SM-S124DL": "Galaxy A12", "SM-S134DL": "Galaxy A13 5G",
-    "SM-S146VL": "Galaxy A14 5G", "SM-S156V": "Galaxy A15 5G",
-    "SM-S166V": "Galaxy A16 5G", "SM-S215DL": "Galaxy A21",
-    "SM-S236DL": "Galaxy A23 5G", "SM-S426DL": "Galaxy A42 5G",
-    # Galaxy S series
-    "SM-G981U": "Galaxy S20 5G", "SM-G986U": "Galaxy S20+ 5G",
-    "SM-G988U": "Galaxy S20 Ultra 5G", "SM-G781U": "Galaxy S20 FE 5G",
-    "SM-G991U": "Galaxy S21 5G", "SM-G996U": "Galaxy S21+ 5G",
-    "SM-G998U": "Galaxy S21 Ultra 5G", "SM-G990U": "Galaxy S21 FE 5G",
-    "SM-S901U": "Galaxy S22", "SM-S906U": "Galaxy S22+",
-    "SM-S908U": "Galaxy S22 Ultra", "SM-S911U": "Galaxy S23",
-    "SM-S916U": "Galaxy S23+", "SM-S918U": "Galaxy S23 Ultra",
-    "SM-S711U": "Galaxy S23 FE", "SM-S921U": "Galaxy S24",
-    "SM-S926U": "Galaxy S24+", "SM-S928U": "Galaxy S24 Ultra",
-    "SM-S721U": "Galaxy S24 FE", "SM-S931U": "Galaxy S25",
-    "SM-S936U": "Galaxy S25+", "SM-S938U": "Galaxy S25 Ultra",
-    "SM-S937U": "Galaxy S25 Edge",
-    # Note / Z series
-    "SM-N981U": "Galaxy Note20 5G", "SM-N986U": "Galaxy Note20 Ultra 5G",
-    "SM-F731U": "Galaxy Z Flip5", "SM-F741U": "Galaxy Z Flip6",
-    "SM-F946U": "Galaxy Z Fold5", "SM-F956U": "Galaxy Z Fold6",
-}
-_SM_MODEL_RE = re.compile(r"SM-[A-Z][0-9]{3}[A-Z0-9]?", re.IGNORECASE)
-
-
-def lookup_samsung_model(model_number):
-    """Friendly name for an SM- model number, or None if not tabled.
-    Carrier suffix letters matter (SM-A236U vs SM-A236V are both
-    A23 5G and both tabled); an untabled suffix is never guessed."""
-    if not model_number:
-        return None
-    return SAMSUNG_MODELS.get(str(model_number).strip().upper())
-
-
-def extract_sm_model(text):
-    """First SM- model number found in any descriptor text, or ''."""
-    m = _SM_MODEL_RE.search(str(text or ""))
-    return m.group(0).upper() if m else ""
-
-
-SAMSUNG_VENDOR_ID = "04e8"
-SAMSUNG_DOWNLOAD_PID = "685d"   # Odin / download mode
-SAMSUNG_NORMAL_PIDS = {"6860", "6865", "6866", "6877"}
-
-
-def _usb_id(value):
-    # macOS system_profiler: vendor_id is "0x04e8  (Samsung Electronics
-    # Co., Ltd.)" — name in parentheses. Exact compare failed in field
-    # v1.20 (A23 download mode invisible on Mac). Extract hex only.
-    m = re.search(r"0x([0-9a-fA-F]{4})", str(value or ""))
-    if m:
-        return m.group(1).lower()
-    m = re.search(r"\b([0-9a-fA-F]{4})\b", str(value or ""))
-    return m.group(1).lower() if m else ""
-
-
-def _usb_device(name="", serial="", vid="", pid="", raw=""):
-    return {"name": name or "", "serial": serial or "",
-            "vid": _usb_id(vid), "pid": _usb_id(pid),
-            "raw": raw or ""}
-
-
-def parse_windows_pnp(text):
-    """Parse PowerShell Get-PnpDevice JSON (or plain lines) into USB
-    device dicts. InstanceId looks like
-    USB\\VID_04E8&PID_685D\\R5CX123456A."""
-    devices = []
-    if not text:
-        return devices
-    rows = None
-    try:
-        data = json.loads(text)
-        rows = data if isinstance(data, list) else [data]
-    except Exception:
-        rows = None
-    if rows is not None:
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            inst = str(row.get("InstanceId") or row.get("DeviceID") or "")
-            name = str(row.get("FriendlyName") or row.get("Name") or "")
-            m = re.search(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})"
-                          r"(?:\\([^\\]+))?", inst)
-            if m:
-                devices.append(_usb_device(name, m.group(3) or "",
-                                           m.group(1), m.group(2), inst))
-        return devices
-    for line in str(text).splitlines():
-        m = re.search(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})"
-                      r"(?:\\([^\\\s]+))?", line)
-        if m:
-            devices.append(_usb_device(line.strip(), m.group(3) or "",
-                                       m.group(1), m.group(2), line))
-    return devices
-
-
-def parse_macos_usb(text):
-    """Parse `system_profiler SPUSBDataType -json` into USB dicts.
-    Walks the nested _items tree; vendor_id/product_id look like
-    '0x04e8' / '0x685d', serial_num carries the phone serial."""
-    devices = []
-    if not text:
-        return devices
-    try:
-        data = json.loads(text)
-    except Exception:
-        return devices
-
-    def walk(node):
-        if isinstance(node, dict):
-            vid = str(node.get("vendor_id") or "")
-            pid = str(node.get("product_id") or "")
-            if vid and pid:
-                devices.append(_usb_device(
-                    str(node.get("_name") or ""),
-                    str(node.get("serial_num") or ""), vid, pid,
-                    json.dumps(node)[:500]))
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-    walk(data)
-    return devices
-
-
-def parse_lsusb(text):
-    """Parse Linux `lsusb` lines: Bus 001 Device 004: ID 04e8:685d
-    Samsung Electronics Co., Ltd ... (Download mode)."""
-    devices = []
-    for line in str(text or "").splitlines():
-        m = re.search(r"ID\s+([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\s*(.*)", line)
-        if m:
-            devices.append(_usb_device(m.group(3).strip(), "",
-                                       m.group(1), m.group(2), line))
-    return devices
-
-
-
-def parse_ioreg_usb(text):
-    """Parse `ioreg -p IOUSB -l -w 0` text into USB dicts.
-
-    Real ioreg prints one node per device, e.g.
-        +-o SAMSUNG_Android@14100000  <class IOUSBHostDevice, ...>
-          {
-            "idProduct" = 26717
-            "idVendor" = 1256
-            "USB Product Name" = "SAMSUNG_Android"
-            "USB Serial Number" = "R5CX123456A"
-            "USB Vendor Name" = "SAMSUNG"
-          }
-    idVendor/idProduct are DECIMAL (1256=0x04e8, 26717=0x685d).
-    v1.22 fed this text to the JSON/lsusb parsers, which both return
-    [] for it, then guessed a device from the bare string "1256".
-    """
-    devices = []
-    if not text:
-        return devices
-    # Split into per-node chunks at each "+-o " tree line.
-    chunks = re.split(r"(?m)^[ |]*\+-o\s+", str(text))
-    for chunk in chunks:
-        vm = re.search(r'"idVendor"\s*=\s*(\d+)', chunk)
-        pm = re.search(r'"idProduct"\s*=\s*(\d+)', chunk)
-        if not vm or not pm:
-            continue
-        def _str_field(*keys):
-            for key in keys:
-                m = re.search(r'"%s"\s*=\s*"([^"]*)"' % re.escape(key),
-                              chunk)
-                if m and m.group(1):
-                    return m.group(1)
-            return ""
-        name = _str_field("USB Product Name", "kUSBProductString",
-                          "Product Name")
-        if not name:
-            # Node title is the first token of the chunk.
-            name = chunk.strip().split("@")[0].split()[0] if chunk.strip() else ""
-        serial = _str_field("USB Serial Number", "kUSBSerialNumberString",
-                            "Serial Number", "USB Serial")
-        vendor_name = _str_field("USB Vendor Name", "kUSBVendorString")
-        raw = " ".join(x for x in (name, vendor_name, serial) if x)
-        devices.append(_usb_device(
-            name, serial,
-            "%04x" % int(vm.group(1)), "%04x" % int(pm.group(1)), raw))
-    return devices
-
-
-def usb_debug_log_path(system=None):
-    override = os.environ.get("WHATPHONE_USB_DEBUG_LOG")
-    if override:
-        return override
-    system = system if system is not None else platform.system()
-    if system == "Darwin":
-        base = os.path.expanduser(
-            "~/Library/Application Support/WhatPhoneIsThis")
-    elif system == "Windows":
-        base = os.path.join(
-            os.environ.get("LOCALAPPDATA")
-            or os.path.expanduser("~/AppData/Local"), "WhatPhoneIsThis")
-    else:
-        base = os.path.expanduser("~/.whatphoneisthis")
-    return os.path.join(base, "usb-debug.log")
-
-
-def usb_debug_log(message, system=None):
-    """Append one line to usb-debug.log; never raises. v1.23 logs at
-    ENTRY and on every exception — v1.22 only logged after a clean
-    enumeration, so a hung/failed door left no file at all and the
-    field failure (Mac 27, 2026-12-24) was undiagnosable."""
-    line = "%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message)
-    try:
-        path = usb_debug_log_path(system)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(line)
-        return True
-    except Exception:
-        pass
-    # v1.24 fallback: beside the script itself. If the app-data
-    # folder write is failing silently (the Mac 27 mystery: history
-    # session writes there, usb-debug.log never appeared), the log
-    # still lands somewhere findable instead of vanishing.
-    try:
-        with open(os.path.join(script_dir(), "usb-debug.log"),
-                  "a", encoding="utf-8") as fh:
-            fh.write(line)
-        return True
-    except Exception:
-        return False
-
-
-def startup_debug_log():
-    """v1.24: one line at every launch proving WHICH copy is running
-    (version, script path, interpreter, HOME, cwd, log path). Field
-    2026-12-24 Mac 27: payload on disk was v1.23, face still said
-    TAP TO UPDATE v1.23, and no usb-debug.log ever appeared — with
-    no startup line there was no way to prove what actually ran."""
-    try:
-        usb_debug_log(
-            "STARTUP version=%s file=%s exe=%s home=%s cwd=%s log=%s"
-            % (VERSION, os.path.abspath(globals().get("__file__") or "?"), sys.executable,
-               os.path.expanduser("~"), os.getcwd(),
-               usb_debug_log_path()))
-    except Exception:
-        pass
-
-
-def samsung_download_device(devices):
-    """The Samsung download-mode device from a USB list, or None.
-    PID 685D is the proof; a name saying download/odin with the
-    Samsung vendor id also counts (driver renames happen)."""
-    for dev in devices or []:
-        name = (dev.get("name") or "").lower()
-        raw = (dev.get("raw") or "").lower()
-        if dev.get("vid") == SAMSUNG_VENDOR_ID:
-            if dev.get("pid") == SAMSUNG_DOWNLOAD_PID:
-                return dev
-            if any(k in name+raw for k in ("download","odin","samsung_android","gadget serial")):
-                return dev
-            # v1.22 broader: any Samsung VID with non-normal PID
-            if dev.get("pid") and dev.get("pid") not in SAMSUNG_NORMAL_PIDS:
-                return dev
-        if "samsung" in name and any(k in name+raw for k in ("download","odin")):
-            return dev
-    return None
-
-
-def samsung_info_from_usb(dev):
-    """PhoneInfo for a download-mode USB sighting. Model comes only
-    from an SM- number actually present in the descriptor; absent
-    that, the face says DOWNLOAD MODE FOUND + serial, honestly."""
-    blob = " ".join(str(dev.get(k) or "") for k in ("name", "serial", "raw"))
-    model_number = extract_sm_model(blob)
-    friendly = lookup_samsung_model(model_number)
-    info = PhoneInfo(source="samsung-download")
-    info.serial = (dev.get("serial") or "").strip()
-    info.model_number = model_number
-    info.extras["usb_name"] = dev.get("name") or ""
-    info.extras["usb_pid"] = dev.get("pid") or ""
-    if friendly:
-        info.model_display = friendly
-        info.known_name = True
-    elif model_number:
-        info.model_display = "Samsung Galaxy " + model_number
-    else:
-        info.model_display = "Samsung Galaxy (download mode)"
-    return info
-
-
-def read_samsung_download(runner, system=None):
-    """Watch USB for a Samsung in download mode. Returns
-    (PhoneInfo|None, count). Best-effort door: any enumeration
-    failure is simply 'not seen', never an error state — but v1.23
-    logs entry, each command result, and every exception to
-    usb-debug.log so 'not seen' is diagnosable in the field."""
-    system = system if system is not None else platform.system()
-    usb_debug_log("enter system=%s version=%s" % (system, VERSION), system)
-    devices = []
-    try:
-        if system == "Windows":
-            script = ("Get-PnpDevice -PresentOnly | "
-                      "Where-Object { $_.InstanceId -like 'USB\\VID_04E8*' } | "
-                      "Select-Object FriendlyName, InstanceId | "
-                      "ConvertTo-Json -Compress")
-            rc, out, err = runner(
-                ["powershell", "-NoProfile", "-NonInteractive",
-                 "-Command", script], timeout=15)
-            usb_debug_log("powershell rc=%s out_len=%d err=%r"
-                          % (rc, len(out or ""), (err or "")[:200]), system)
-            devices = parse_windows_pnp(out)
-        elif system == "Darwin":
-            # BOTH doors, every poll, merged. v1.22 only ran ioreg
-            # when system_profiler returned NO devices at all — on a
-            # real Mac the profiler always lists hubs/keyboards, so
-            # the ioreg door never ran, and a download-mode phone
-            # the profiler missed was invisible.
-            rc, out, err = runner(
-                ["system_profiler", "SPUSBDataType", "-json"], timeout=10)
-            prof = parse_macos_usb(out)
-            usb_debug_log(
-                "system_profiler rc=%s out_len=%d devices=%d err=%r"
-                % (rc, len(out or ""), len(prof), (err or "")[:200]),
-                system)
-            rc2, out2, err2 = runner(
-                ["ioreg", "-p", "IOUSB", "-l", "-w", "0"], timeout=10)
-            ioreg_devs = parse_ioreg_usb(out2)
-            usb_debug_log(
-                "ioreg rc=%s out_len=%d devices=%d err=%r"
-                % (rc2, len(out2 or ""), len(ioreg_devs),
-                   (err2 or "")[:200]), system)
-            seen = set()
-            for dev in prof + ioreg_devs:
-                key = (dev.get("vid"), dev.get("pid"),
-                       dev.get("serial"), dev.get("name"))
-                if key not in seen:
-                    seen.add(key)
-                    devices.append(dev)
-        else:
-            rc, out, err = runner(["lsusb"], timeout=10)
-            usb_debug_log("lsusb rc=%s out_len=%d err=%r"
-                          % (rc, len(out or ""), (err or "")[:200]), system)
-            devices = parse_lsusb(out)
-    except Exception as exc:
-        usb_debug_log("EXCEPTION %r" % (exc,), system)
-        return None, 0
-    dev = samsung_download_device(devices)
-    usb_debug_log("devices=%r matched=%r" % (devices, dev), system)
-    if dev is None:
-        return None, 0
-    return samsung_info_from_usb(dev), 1
 
 
 # ============================================================================
@@ -962,22 +567,11 @@ def read_fastboot(runner, fastboot_path):
 
 
 def read_adb(runner, adb_path):
-    """Read the first usable adb device. Returns (PhoneInfo|None, count).
-
-    v1.20: an unauthorized device is still an identification — its
-    serial is read and shown with the Allow instruction, instead of
-    a bare "unreadable". Offline stays unreadable (no proof)."""
+    """Read the first usable adb device. Returns (PhoneInfo|None, count)."""
     rc, out, err = runner([adb_path, "devices"], timeout=10)
-    listed = parse_devices_list(out + "\n" + err)
-    devices = [(s, st) for (s, st) in listed if st == "device"]
+    devices = [(s, st) for (s, st) in parse_devices_list(out + "\n" + err)
+               if st == "device"]
     if not devices:
-        unauthorized = [s for (s, st) in listed if st == "unauthorized"]
-        if unauthorized:
-            info = PhoneInfo(source="adb-unauthorized")
-            info.serial = unauthorized[0]
-            info.model_display = "Phone found — tap Allow for USB debugging"
-            info.extras["adb_state"] = "unauthorized"
-            return info, len(listed)
         return None, 0
     count = len(devices)
     serial = devices[0][0]
@@ -1047,32 +641,16 @@ def read_adb(runner, adb_path):
     except Exception:
         pass
 
-    # IMEI property fallback (some Samsungs answer here when the
-    # parcel door is closed): accept ONLY a clean 15-digit value.
-    for key in ("ril.imei", "persist.radio.imei", "ro.ril.oem.imei"):
-        v = re.sub(r"\D", "", props.get(key) or "")
-        if len(v) == 15:
-            info.imei = v
-            break
-
     # IMEI: one guarded attempt; a messy parcel means no IMEI, not a guess.
     try:
         rc, out, err = runner(
             [adb_path, "-s", serial, "shell", "service", "call",
              "iphonesubinfo", "1"], timeout=15)
-        info.imei = info.imei or parse_iphonesubinfo(out) or ""
+        info.imei = parse_iphonesubinfo(out) or ""
     except Exception:
         info.imei = ""
 
-    samsung_name = lookup_samsung_model(info.model_number or info.model_prop)
-    if samsung_name:
-        # SM-A236U -> Galaxy A23 5G, even when marketname is blank
-        # or carries the raw model number.
-        info.model_display = samsung_name
-        info.known_name = True
-        if not info.model_number:
-            info.model_number = extract_sm_model(info.model_prop)
-    elif info.marketname:
+    if info.marketname:
         info.model_display = info.marketname
         info.known_name = True
     elif info.model_prop:
@@ -1341,29 +919,6 @@ def read_iphone():
 # Speech — guarded. A speech failure must never block the display.
 # ============================================================================
 def build_speech_text(info):
-    if getattr(info, "source", "") == "samsung-download":
-        text = "Download mode found. "
-        if info.known_name:
-            text += f"This phone is a {info.model_display}."
-        elif info.model_number:
-            text += f"Samsung model number {speak_model_number(info.model_number)}."
-        else:
-            text += ("Samsung in download mode. The USB name does not "
-                     "carry the model number.")
-        if info.model_number and info.known_name:
-            text += f" Model number: {speak_model_number(info.model_number)}."
-        if info.serial:
-            text += f" Serial number: {' '.join(info.serial)}."
-        return text
-    if getattr(info, "source", "") == "adb-unauthorized":
-        text = ("Phone found, but USB debugging is not allowed yet. "
-                "If the screen works, tap Allow. Broken Samsung screen? "
-                "Hold Volume Down and Power for ten seconds, let go, "
-                "then press Volume Up once. I will shout when download "
-                "mode appears.")
-        if info.serial:
-            text += f" Serial number: {' '.join(info.serial)}."
-        return text
     if info.known_name:
         text = f"This phone is a {info.model_display}."
     elif info.codename:
@@ -3666,7 +3221,7 @@ class PollResult:
 class PhoneWatcher:
     def __init__(self, runner=None, tool_finder=None, speaker=None,
                  tool_dir=None, history_recorder=None,
-                 history_disconnector=None, usb_reader=None):
+                 history_disconnector=None):
         self.runner = runner if runner is not None else default_runner
         self.tool_finder = tool_finder or (lambda name: find_tool(name, tool_dir=tool_dir))
         self.speaker = speaker or (lambda text: speak(text))
@@ -3677,8 +3232,6 @@ class PhoneWatcher:
             self.history_disconnector = mark_phone_disconnected
         else:
             self.history_disconnector = lambda: None
-        # v1.20 Samsung download-mode USB watcher (injectable).
-        self.usb_reader = usb_reader or (lambda: read_samsung_download(self.runner))
         self._seen_serials = set()
         self._current_serial = None
         self._last_info = None
@@ -3694,31 +3247,12 @@ class PhoneWatcher:
         Absence is positive only on successful (rc=0) empty device lists:
         a tool error/timeout (rc!=0, missing adb header) or a missing
         door that could hold this phone is UNKNOWN, never absent."""
-        usb_debug_log("_read_any enter")
-        self._tools_missing = False
+        fastboot_path, adb_path = self._tools()
+        if (not fastboot_path and not adb_path and platform.system() != "Darwin"):
+            return None, 0, False, False
         info, count, present, doors = None, 0, False, 0
         unknown = False
         missing = []
-        # v1.23: blind Samsung door FIRST, immediately. v1.22 ran it
-        # only after fastboot+adb; each of those doors can burn
-        # 10s+ timeouts (devices listed twice per poll), the GUI
-        # busy flag then dropped the manual READ press, and the
-        # Samsung check — and its debug log — never happened
-        # (Mac 27 field failure, 2026-12-24). A download-mode
-        # Samsung cannot also be an adb/fastboot phone, so finding
-        # it first loses nothing; not finding it falls through to
-        # the normal doors unchanged.
-        try:
-            dl_info, dl_count = self.usb_reader()
-        except Exception:
-            dl_info, dl_count = None, 0
-        if dl_info is not None:
-            return dl_info, max(1, dl_count), True, False
-        fastboot_path, adb_path = self._tools()
-        if (not fastboot_path and not adb_path
-                and platform.system() not in ("Darwin", "Windows")):
-            self._tools_missing = True
-            return None, 0, False, False
         if fastboot_path:
             doors += 1
             try:
@@ -3786,48 +3320,32 @@ class PhoneWatcher:
         return PollResult(status="none")
 
     def check(self, speak_new=True):
-        usb_debug_log("check enter version=%s" % VERSION)
+        fastboot_path, adb_path = self._tools()
+        if (not fastboot_path and not adb_path and platform.system() != "Darwin"):
+            return PollResult(status="tools_missing")
         info, count, present, absent = self._read_any()
         if info is None:
-            if getattr(self, "_tools_missing", False):
-                return PollResult(status="tools_missing")
             return self._unreadable_or_none(count, present, absent)
-        if (info.source == "adb-unauthorized" and self._last_info is not None
-                and self._last_info.source != "adb-unauthorized"
-                and info.serial and info.serial == self._last_info.serial):
-            # Same phone we already read fully, now merely locked:
-            # still plugged in, no new shout, no duplicate row.
-            return PollResult(status="current", info=self._last_info,
-                              multiple=count > 1)
-        serial = (info.serial or info.imei or info.codename)
-        if serial:
-            serial = serial + "|" + (info.source or "")
+        serial = info.serial or info.imei or info.codename
         if self._current_serial and self._current_serial != serial:
             self._seen_serials.discard(self._current_serial)
         multiple = count > 1
         if serial and serial not in self._seen_serials:
-            prev_source = getattr(self._last_info, "source", "")
             self._seen_serials.add(serial)
             self._current_serial = serial
             self._last_info = info
             self._last_identity = (info.serial or "", info.imei or "")
             recorded = None
-            if info.source == "adb-unauthorized":
-                recorded = True  # incomplete read: no history row yet
-            else:
-                try:
-                    recorded = self.history_recorder(info)
-                except Exception:
-                    pass
+            try:
+                recorded = self.history_recorder(info)
+            except Exception:
+                pass
             if recorded is HISTORY_PENDING:
                 # Row write failed; pending reconciliation retries on
                 # the next poll instead of suppressing this plug.
                 self._record_unconfirmed = True
                 return PollResult(status="current", info=info, multiple=multiple)
-            if (recorded is False
-                    and info.source != "samsung-download"
-                    and prev_source not in (
-                        "adb-unauthorized", "samsung-download")):
+            if recorded is False:
                 return PollResult(status="current", info=info, multiple=multiple)
             if speak_new:
                 try:
@@ -3844,11 +3362,10 @@ class PhoneWatcher:
             # the retry door for a pending row write that failed.
             self._last_identity = ident
             recorded = None
-            if info.source != "adb-unauthorized":
-                try:
-                    recorded = self.history_recorder(info)
-                except Exception:
-                    pass
+            try:
+                recorded = self.history_recorder(info)
+            except Exception:
+                pass
             self._record_unconfirmed = recorded is HISTORY_PENDING
             if recorded is True:
                 if speak_new:
@@ -3860,20 +3377,13 @@ class PhoneWatcher:
         return PollResult(status="current", info=info, multiple=multiple)
 
     def read_now(self):
-        usb_debug_log("read_now enter version=%s" % VERSION)
+        fastboot_path, adb_path = self._tools()
+        if (not fastboot_path and not adb_path and platform.system() != "Darwin"):
+            return PollResult(status="tools_missing")
         info, count, present, absent = self._read_any()
         if info is None:
-            if getattr(self, "_tools_missing", False):
-                return PollResult(status="tools_missing")
             return self._unreadable_or_none(count, present, absent)
-        if (info.source == "adb-unauthorized" and self._last_info is not None
-                and self._last_info.source != "adb-unauthorized"
-                and info.serial and info.serial == self._last_info.serial):
-            return PollResult(status="current", info=self._last_info,
-                              multiple=count > 1)
-        serial = (info.serial or info.imei or info.codename)
-        if serial:
-            serial = serial + "|" + (info.source or "")
+        serial = info.serial or info.imei or info.codename
         if self._current_serial and self._current_serial != serial:
             self._seen_serials.discard(self._current_serial)
         ident = (info.serial or "", info.imei or "")
@@ -4080,11 +3590,10 @@ def main():
     # Session heartbeat first: decides whether a phone already
     # plugged in is the same plug (crash restart, recent heartbeat)
     # or a new one (app was closed cleanly / heartbeat stale).
-    startup_debug_log()
     session_id = begin_history_session()
     watcher = PhoneWatcher()
     results = queue.Queue()
-    busy = {"flag": False, "since": 0.0}
+    busy = {"flag": False}
     # Self-healing tools (v1.11): idle | getting | ready | failed.
     heal = {"state": "idle"}
     heal_q = queue.Queue()
@@ -4103,7 +3612,7 @@ def main():
             pass
 
     root = tk.Tk()
-    root.title("WHAT PHONE IS THIS v" + VERSION)
+    root.title("WHAT PHONE IS THIS v"+VERSION)
     root.configure(bg=BG_APP)
     screen_w = root.winfo_screenwidth()
     screen_h = root.winfo_screenheight()
@@ -4219,10 +3728,8 @@ def main():
                        relief="flat", padx=26, pady=8, cursor="hand2")
     button.pack(pady=sizes["button_pady"])
 
-    hint = tk.Label(controls, text=SAMSUNG_BLIND_HINT,
-                    font=("Segoe UI", hint_fs, "bold"),
-                    bg=BG_APP, fg=ACCENT,
-                    wraplength=max(300, win_w - 60), justify="center")
+    hint = tk.Label(controls, text=FASTBOOT_HINT, font=("Segoe UI", hint_fs, "bold"),
+                    bg=BG_APP, fg=ACCENT)
     hint.pack()
 
     update_status = tk.Label(controls, text="",
@@ -4330,62 +3837,24 @@ def main():
             enforce_content_fit()
             return
         info = result.info
-        if info.source == "samsung-download":
-            # The shout moment: he put it in download mode blind, so
-            # the face flashes and beeps the second USB proves it.
-            label = info.model_display
-            if info.model_number and info.known_name:
-                label += f" ({info.model_number})"
-            status.config(text=f"DOWNLOAD MODE FOUND — {label}", fg=GOOD)
-            flash_key = info.serial or info.model_number or label
-            if show_result._flashed != flash_key:
-                show_result._flashed = flash_key
-                try:
-                    root.bell()
-                except Exception:
-                    pass
-                for i in range(6):
-                    root.after(i * 220, lambda i=i: status.config(
-                        bg=GOOD if i % 2 == 0 else BG_APP,
-                        fg="#0B141D" if i % 2 == 0 else GOOD))
-                root.after(6 * 220, lambda: status.config(bg=BG_APP, fg=GOOD))
-        elif info.source == "adb-unauthorized":
-            status.config(
-                text="Phone found — tap Allow for USB debugging"
-                     + (f"  Serial {info.serial}" if info.serial else ""),
-                fg=WARN)
-        else:
-            via = {"fastboot": "fastboot mode",
-                   "iphone": "USB (iPhone)"}.get(info.source, "USB (adb)")
-            found = info.model_display if info.known_name else "Phone found"
-            status.config(text=f"{found} — read by {via}", fg=GOOD)
+        via = {"fastboot": "fastboot mode", "iphone": "USB (iPhone)"}.get(
+            info.source, "USB (adb)")
+        status.config(text=f"Phone found — read by {via}", fg=GOOD)
         modelnum_value.config(text=info.model_number or "—")
         imei_value.config(text=group_digits(info.imei) if info.imei else "—")
         enforce_content_fit()
-    show_result._flashed = None
 
     def run_check(manual):
         if busy["flag"]:
-            # v1.24: a stuck busy flag silently ate every poll and
-            # READ press in the field. Log it, and after 30s force
-            # the door open again instead of staying dead forever.
-            stuck = time.time() - busy.get("since", 0.0)
-            usb_debug_log("run_check busy manual=%s stuck=%.1fs"
-                          % (manual, stuck))
-            if stuck < 30:
-                return
-            busy["flag"] = False
+            return
         busy["flag"] = True
-        busy["since"] = time.time()
-        usb_debug_log("run_check start manual=%s" % manual)
         if manual:
             status.config(text=READING_TEXT, fg=ACCENT)
 
         def work():
             try:
                 result = watcher.read_now() if manual else watcher.check()
-            except Exception as exc:
-                usb_debug_log("run_check EXCEPTION %r" % (exc,))
+            except Exception:
                 result = PollResult(status="none")
             results.put((result, manual))
             busy["flag"] = False
