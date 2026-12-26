@@ -1,7 +1,7 @@
 {
-  "version": "1.26",
+  "version": "1.27",
   "pyw_url": "https://raw.githubusercontent.com/ifixrepairs/popup-blocker/main/reader/WhatPhoneIsThis.pyw",
-  "pyw_md5": "82191c943281fbf31efeabf349e1a821",
+  "pyw_md5": "e86b9f899d0b7689b2c7e7448a4c3296",
   "tools_md5": "1f03385b4605b72ff299c1674227ee85",
-  "notes": "Phone history on the face (2026-12-26): PHONE HISTORY newest-first visible, REFRESH and CLEAR, history saved on this computer, version on face. No Samsung. In-app update swaps .pyw only."
+  "notes": "Layout squeeze fix (2026-12-26): smaller logo, taller window, PHONE HISTORY panel guaranteed visible, REFRESH/CLEAR. No Samsung. In-app update swaps .pyw only."
 }
