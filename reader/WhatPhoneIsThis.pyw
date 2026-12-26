@@ -44,7 +44,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.25"
+VERSION = "1.26"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
@@ -3481,7 +3481,7 @@ def face_sizes(tier):
     never drift apart. Values are the v1.12 tier values, unchanged.
     """
     return {
-        "logo_sub": (1, 2, 3)[tier],
+        "logo_sub": (1, 3, 3)[tier],
         "status_fs": (15, 15, 13)[tier],
         "head_fs": (14, 14, 12)[tier],
         "head_pady": ((12, 8), (12, 8), (6, 2))[tier],
@@ -3545,6 +3545,10 @@ def face_content_height(tier, compact, logo_h=215):
     total += _line_px(12) + s["upd_status_pady"][0]
     total += (_line_px(s["upd_fs"]) + 12 + 4 + 4
               + sum(s["update_wrap_pady"]))
+    # PHONE HISTORY block on the face (v1.26): heading, 3 rows, buttons.
+    total += _line_px(s["head_fs"]) + 8
+    total += 3 * _line_px(11) + 8
+    total += _line_px(s["upd_fs"]) + 16
     total += _line_px(10) + sum(s["footer_pady"])
     return total
 
@@ -3745,53 +3749,45 @@ def main():
                            activebackground="#214A6C",
                            relief="flat", padx=18, pady=6, cursor="hand2")
     update_btn.pack(padx=2, pady=2)
-    history_btn = tk.Button(controls, text="PHONE HISTORY",
-                            font=("Segoe UI", upd_fs, "bold"), width=22,
-                            bg="#16334E", fg=FG_TEXT,
-                            activebackground="#214A6C", relief="flat",
-                            padx=18, pady=6, cursor="hand2")
-    history_btn.pack(pady=sizes["update_wrap_pady"])
-    tk.Label(controls, text=f"{PRIVACY_LINE}  {COPYRIGHT_LINE}",
+    tk.Label(controls, text=f"v{VERSION}  {PRIVACY_LINE}  {COPYRIGHT_LINE}",
              font=("Segoe UI", 10), bg=BG_APP, fg=FG_DIM).pack(
                  pady=sizes["footer_pady"])
 
-    def show_history():
-        win = tk.Toplevel(root)
-        win.title("PHONE HISTORY")
-        win.configure(bg=BG_APP)
-        win.geometry("980x560")
-        tk.Label(win, text="PHONES PLUGGED IN", font=("Segoe UI", 18, "bold"),
-                 bg=BG_APP, fg=FG_TEXT).pack(pady=(14, 8))
-        frame = tk.Frame(win, bg=BG_APP)
-        frame.pack(fill="both", expand=True, padx=14, pady=6)
-        cols = ("plugged_at", "model", "model_number", "imei", "serial")
-        from tkinter import ttk
-        tree = ttk.Treeview(frame, columns=cols, show="headings")
-        for col, title, width in (
-                ("plugged_at", "DATE / TIME", 190), ("model", "MODEL", 250),
-                ("model_number", "MODEL NUMBER", 150), ("imei", "IMEI", 190),
-                ("serial", "SERIAL", 180)):
-            tree.heading(col, text=title)
-            tree.column(col, width=width, anchor="w")
-        scroll = tk.Scrollbar(frame, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=scroll.set)
-        tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        def refresh():
-            tree.delete(*tree.get_children())
-            rows = load_phone_history()
-            if not rows:
-                tree.insert("", "end", values=("No phones saved yet", "", "", "", ""))
-            for row in rows:
-                tree.insert("", "end", values=tuple(row[c] for c in cols))
-        refresh()
-        bar = tk.Frame(win, bg=BG_APP)
-        bar.pack(fill="x", padx=14, pady=10)
-        tk.Button(bar, text="REFRESH", command=refresh).pack(side="left")
-        def clear():
-            clear_phone_history(); refresh()
-        tk.Button(bar, text="CLEAR HISTORY", command=clear).pack(side="right")
-    history_btn.config(command=show_history)
+    # PHONE HISTORY on the face (v1.26, Duncan: remembers the phone).
+    hist_panel = tk.Frame(root, bg=BG_PANEL, highlightbackground="#294761",
+                          highlightthickness=1, bd=0)
+    hist_panel.pack(fill="x", padx=18, pady=(0, 4), before=controls)
+    hist_head = tk.Frame(hist_panel, bg=BG_PANEL)
+    hist_head.pack(fill="x", padx=16, pady=(8, 4))
+    tk.Frame(hist_head, bg=GOLD, width=4, height=20).pack(side="left")
+    tk.Label(hist_head, text="PHONE HISTORY — newest first",
+             font=("Segoe UI", head_fs, "bold"), bg=BG_PANEL,
+             fg=FG_TEXT).pack(side="left", padx=(10, 0))
+    hist_list = tk.Listbox(hist_panel, height=3, font=("Segoe UI", 11),
+                           bg=ROW_BG, fg=FG_TEXT, bd=0,
+                           highlightthickness=0, activestyle="none")
+    hist_list.pack(fill="x", padx=14, pady=(0, 6))
+    def refresh_history():
+        hist_list.delete(0, "end")
+        rows = load_phone_history()
+        if not rows:
+            hist_list.insert("end", "No phones saved yet — plug a phone in")
+        for r in rows[:50]:
+            when = r["plugged_at"].replace("T", " ")[:16]
+            hist_list.insert("end",
+                f"{when}  {r['model'] or r['model_number']}  "
+                f"IMEI {r['imei'] or '-'}  Serial {r['serial'] or '-'}")
+    hist_bar = tk.Frame(hist_panel, bg=BG_PANEL)
+    hist_bar.pack(fill="x", padx=14, pady=(0, 8))
+    tk.Button(hist_bar, text="REFRESH", command=refresh_history,
+              font=("Segoe UI", upd_fs, "bold"), bg="#16334E", fg=FG_TEXT,
+              relief="flat", padx=18, pady=4, cursor="hand2").pack(side="left")
+    def clear_history():
+        clear_phone_history(); refresh_history()
+    tk.Button(hist_bar, text="CLEAR HISTORY", command=clear_history,
+              font=("Segoe UI", upd_fs, "bold"), bg="#16334E", fg=FG_TEXT,
+              relief="flat", padx=18, pady=4, cursor="hand2").pack(side="right")
+    refresh_history()
 
     def enforce_content_fit():
         """Grow the window to the REAL face, measured by Tk itself.
@@ -3842,6 +3838,7 @@ def main():
         status.config(text=f"Phone found — read by {via}", fg=GOOD)
         modelnum_value.config(text=info.model_number or "—")
         imei_value.config(text=group_digits(info.imei) if info.imei else "—")
+        refresh_history()
         enforce_content_fit()
 
     def run_check(manual):
