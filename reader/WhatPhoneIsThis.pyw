@@ -44,7 +44,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.26"
+VERSION = "1.27"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
@@ -3462,7 +3462,7 @@ def face_tier(win_h, compact):
     Keyed off the provisional window height (the fit_window_size
     height, as in v1.10–v1.12); a compact screen drops one more tier.
     """
-    if win_h >= 800:
+    if win_h >= 860:
         tier = 0
     elif win_h >= 640:
         tier = 1
@@ -3481,10 +3481,10 @@ def face_sizes(tier):
     never drift apart. Values are the v1.12 tier values, unchanged.
     """
     return {
-        "logo_sub": (2, 3, 3)[tier],
+        "logo_sub": (3, 3, 4)[tier],
         "status_fs": (15, 15, 13)[tier],
         "head_fs": (14, 14, 12)[tier],
-        "head_pady": ((12, 8), (12, 8), (6, 2))[tier],
+        "head_pady": ((8, 4), (6, 4), (6, 2))[tier],
         "cap_fs": (12, 12, 11)[tier],
         "val_fs": (14, 14, 12)[tier],
         "model_fs": (16, 16, 14)[tier],
@@ -3493,12 +3493,12 @@ def face_sizes(tier):
         "read_fs": (20, 20, 17)[tier],
         "hint_fs": (13, 13, 11)[tier],
         "upd_fs": (14, 14, 12)[tier],
-        "status_pady": ((2, 6), (2, 6), (0, 2))[tier],
+        "status_pady": ((2, 2), (2, 2), (0, 2))[tier],
         "controls_pady": ((0, 6), (0, 6), (0, 2))[tier],
-        "button_pady": ((10, 4), (10, 4), (6, 2))[tier],
-        "upd_status_pady": ((8, 0), (8, 0), (4, 0))[tier],
+        "button_pady": ((6, 2), (6, 2), (6, 2))[tier],
+        "upd_status_pady": ((4, 0), (4, 0), (4, 0))[tier],
         "update_wrap_pady": ((2, 4), (2, 4), (1, 2))[tier],
-        "footer_pady": ((4, 10), (4, 10), (2, 4))[tier],
+        "footer_pady": ((2, 4), (2, 4), (2, 4))[tier],
     }
 
 
@@ -3545,10 +3545,11 @@ def face_content_height(tier, compact, logo_h=215):
     total += _line_px(12) + s["upd_status_pady"][0]
     total += (_line_px(s["upd_fs"]) + 12 + 4 + 4
               + sum(s["update_wrap_pady"]))
-    # PHONE HISTORY block on the face (v1.26): heading, 3 rows, buttons.
-    total += _line_px(s["head_fs"]) + 8
-    total += 3 * _line_px(11) + 8
-    total += _line_px(s["upd_fs"]) + 16
+    # PHONE HISTORY block on the face (v1.27): heading, 3 rows, buttons.
+    # Budgeted generously (>150px) so the panel can never be squeezed.
+    total += _line_px(s["head_fs"]) + 12
+    total += 3 * _line_px(11) + 14
+    total += _line_px(s["upd_fs"]) + 24
     total += _line_px(10) + sum(s["footer_pady"])
     return total
 
@@ -3561,7 +3562,7 @@ def content_window_size(screen_w, screen_h, req_h):
     screen, 780 cap) with the floor lowered to 560, since the short
     two-field face no longer needs the old 600."""
     max_h = int(screen_h * 0.92)
-    h = max(min(420, max_h), min(req_h, max_h))
+    h = max(min(760, max_h), min(req_h, max_h))
     w = min(780, int(screen_w * 0.94))
     w = max(min(560, screen_w), w)
     return w, h
@@ -3650,7 +3651,7 @@ def main():
         (screen_w - win_w) // 2, (screen_h - win_h) // 2,
         win_w, win_h, screen_w, screen_h)
     root.geometry(f"{win_w}x{win_h}+{win_x}+{win_y}")
-    root.minsize(560, 420)
+    root.minsize(560, 700)
 
     logo_sub = sizes["logo_sub"]
     status_fs = sizes["status_fs"]
@@ -3708,7 +3709,7 @@ def main():
                                            pady=lbl_pady)
         value = tk.Label(row, text="—", font=("Segoe UI", val_fs, "bold"),
                          bg=ROW_BG, fg=FG_TEXT)
-        value.pack(side="right", padx=(8, 14), pady=10)
+        value.pack(side="right", padx=(8, 14), pady=6)
         return value
 
     # Owner law (v1.13): the panel shows MODEL NUMBER and IMEI —
@@ -3723,7 +3724,6 @@ def main():
     imei_value = row_values["IMEI"]
 
     controls = tk.Frame(root, bg=BG_APP)
-    controls.pack(side="bottom", fill="x", pady=sizes["controls_pady"])
     panel.pack(fill="x", padx=18, pady=4)
 
     button = tk.Button(controls, text="READ THE PHONE",
@@ -3756,9 +3756,9 @@ def main():
     # PHONE HISTORY on the face (v1.26, Duncan: remembers the phone).
     hist_panel = tk.Frame(root, bg=BG_PANEL, highlightbackground="#294761",
                           highlightthickness=1, bd=0)
-    hist_panel.pack(fill="x", padx=18, pady=(0, 4), before=controls)
+    hist_panel.pack(fill="x", padx=18, pady=(4, 4))
     hist_head = tk.Frame(hist_panel, bg=BG_PANEL)
-    hist_head.pack(fill="x", padx=16, pady=(8, 4))
+    hist_head.pack(fill="x", padx=16, pady=(6, 2))
     tk.Frame(hist_head, bg=GOLD, width=4, height=20).pack(side="left")
     tk.Label(hist_head, text="PHONE HISTORY — newest first",
              font=("Segoe UI", head_fs, "bold"), bg=BG_PANEL,
@@ -3766,7 +3766,7 @@ def main():
     hist_list = tk.Listbox(hist_panel, height=3, font=("Segoe UI", 11),
                            bg=ROW_BG, fg=FG_TEXT, bd=0,
                            highlightthickness=0, activestyle="none")
-    hist_list.pack(fill="x", padx=14, pady=(0, 6))
+    hist_list.pack(fill="x", padx=14, pady=(0, 4))
     def refresh_history():
         hist_list.delete(0, "end")
         rows = load_phone_history()
@@ -3778,7 +3778,7 @@ def main():
                 f"{when}  {r['model'] or r['model_number']}  "
                 f"IMEI {r['imei'] or '-'}  Serial {r['serial'] or '-'}")
     hist_bar = tk.Frame(hist_panel, bg=BG_PANEL)
-    hist_bar.pack(fill="x", padx=14, pady=(0, 8))
+    hist_bar.pack(fill="x", padx=14, pady=(0, 6))
     tk.Button(hist_bar, text="REFRESH", command=refresh_history,
               font=("Segoe UI", upd_fs, "bold"), bg="#16334E", fg=FG_TEXT,
               relief="flat", padx=18, pady=4, cursor="hand2").pack(side="left")
@@ -3788,6 +3788,7 @@ def main():
               font=("Segoe UI", upd_fs, "bold"), bg="#16334E", fg=FG_TEXT,
               relief="flat", padx=18, pady=4, cursor="hand2").pack(side="right")
     refresh_history()
+    controls.pack(fill="x", pady=sizes["controls_pady"])
 
     def enforce_content_fit():
         """Grow the window to the REAL face, measured by Tk itself.
