@@ -1,4 +1,4 @@
-"""WHAT PHONE IS THIS v1.25 — one-click phone identifier for the shop bench
+"""WHAT PHONE IS THIS v1.28 — one-click phone identifier for the shop bench
 (Python 3.10+, Windows-first, stdlib only).
 
 The problem: a phone comes in with a dead or unreadable screen, no IMEI
@@ -44,7 +44,7 @@ import wave
 import zipfile
 from dataclasses import dataclass, field
 
-VERSION = "1.27"
+VERSION = "1.28"
 
 SHOP = "iFixx Repairs"
 COPYRIGHT_LINE = "© 2026 iFixx Repairs. All rights reserved."
@@ -3462,7 +3462,7 @@ def face_tier(win_h, compact):
     Keyed off the provisional window height (the fit_window_size
     height, as in v1.10–v1.12); a compact screen drops one more tier.
     """
-    if win_h >= 860:
+    if win_h >= 800:
         tier = 0
     elif win_h >= 640:
         tier = 1
@@ -3481,10 +3481,10 @@ def face_sizes(tier):
     never drift apart. Values are the v1.12 tier values, unchanged.
     """
     return {
-        "logo_sub": (3, 3, 4)[tier],
+        "logo_sub": (1, 2, 3)[tier],
         "status_fs": (15, 15, 13)[tier],
         "head_fs": (14, 14, 12)[tier],
-        "head_pady": ((8, 4), (6, 4), (6, 2))[tier],
+        "head_pady": ((12, 8), (12, 8), (6, 2))[tier],
         "cap_fs": (12, 12, 11)[tier],
         "val_fs": (14, 14, 12)[tier],
         "model_fs": (16, 16, 14)[tier],
@@ -3493,12 +3493,12 @@ def face_sizes(tier):
         "read_fs": (20, 20, 17)[tier],
         "hint_fs": (13, 13, 11)[tier],
         "upd_fs": (14, 14, 12)[tier],
-        "status_pady": ((2, 2), (2, 2), (0, 2))[tier],
+        "status_pady": ((2, 6), (2, 6), (0, 2))[tier],
         "controls_pady": ((0, 6), (0, 6), (0, 2))[tier],
-        "button_pady": ((6, 2), (6, 2), (6, 2))[tier],
-        "upd_status_pady": ((4, 0), (4, 0), (4, 0))[tier],
+        "button_pady": ((10, 4), (10, 4), (6, 2))[tier],
+        "upd_status_pady": ((8, 0), (8, 0), (4, 0))[tier],
         "update_wrap_pady": ((2, 4), (2, 4), (1, 2))[tier],
-        "footer_pady": ((2, 4), (2, 4), (2, 4))[tier],
+        "footer_pady": ((4, 10), (4, 10), (2, 4))[tier],
     }
 
 
@@ -3545,11 +3545,6 @@ def face_content_height(tier, compact, logo_h=215):
     total += _line_px(12) + s["upd_status_pady"][0]
     total += (_line_px(s["upd_fs"]) + 12 + 4 + 4
               + sum(s["update_wrap_pady"]))
-    # PHONE HISTORY block on the face (v1.27): heading, 3 rows, buttons.
-    # Budgeted generously (>150px) so the panel can never be squeezed.
-    total += _line_px(s["head_fs"]) + 12
-    total += 3 * _line_px(11) + 14
-    total += _line_px(s["upd_fs"]) + 24
     total += _line_px(10) + sum(s["footer_pady"])
     return total
 
@@ -3562,7 +3557,7 @@ def content_window_size(screen_w, screen_h, req_h):
     screen, 780 cap) with the floor lowered to 560, since the short
     two-field face no longer needs the old 600."""
     max_h = int(screen_h * 0.92)
-    h = max(min(760, max_h), min(req_h, max_h))
+    h = max(min(420, max_h), min(req_h, max_h))
     w = min(780, int(screen_w * 0.94))
     w = max(min(560, screen_w), w)
     return w, h
@@ -3651,7 +3646,7 @@ def main():
         (screen_w - win_w) // 2, (screen_h - win_h) // 2,
         win_w, win_h, screen_w, screen_h)
     root.geometry(f"{win_w}x{win_h}+{win_x}+{win_y}")
-    root.minsize(560, 700)
+    root.minsize(560, 420)
 
     logo_sub = sizes["logo_sub"]
     status_fs = sizes["status_fs"]
@@ -3709,7 +3704,7 @@ def main():
                                            pady=lbl_pady)
         value = tk.Label(row, text="—", font=("Segoe UI", val_fs, "bold"),
                          bg=ROW_BG, fg=FG_TEXT)
-        value.pack(side="right", padx=(8, 14), pady=6)
+        value.pack(side="right", padx=(8, 14), pady=10)
         return value
 
     # Owner law (v1.13): the panel shows MODEL NUMBER and IMEI —
@@ -3724,7 +3719,8 @@ def main():
     imei_value = row_values["IMEI"]
 
     controls = tk.Frame(root, bg=BG_APP)
-    panel.pack(fill="x", padx=18, pady=4)
+    controls.pack(side="bottom", fill="x", pady=sizes["controls_pady"])
+    panel.pack(fill="both", expand=True, padx=18, pady=4)
 
     button = tk.Button(controls, text="READ THE PHONE",
                        font=("Segoe UI", read_fs, "bold"), width=22,
@@ -3749,46 +3745,62 @@ def main():
                            activebackground="#214A6C",
                            relief="flat", padx=18, pady=6, cursor="hand2")
     update_btn.pack(padx=2, pady=2)
+    history_btn = tk.Button(controls, text="PHONE HISTORY / LOG",
+                            font=("Segoe UI", upd_fs, "bold"), width=22,
+                            bg="#16334E", fg=FG_TEXT,
+                            activebackground="#214A6C", relief="flat",
+                            padx=18, pady=6, cursor="hand2")
+    history_btn.pack(pady=sizes["update_wrap_pady"])
     tk.Label(controls, text=f"v{VERSION}  {PRIVACY_LINE}  {COPYRIGHT_LINE}",
              font=("Segoe UI", 10), bg=BG_APP, fg=FG_DIM).pack(
                  pady=sizes["footer_pady"])
 
-    # PHONE HISTORY on the face (v1.26, Duncan: remembers the phone).
-    hist_panel = tk.Frame(root, bg=BG_PANEL, highlightbackground="#294761",
-                          highlightthickness=1, bd=0)
-    hist_panel.pack(fill="x", padx=18, pady=(4, 4))
-    hist_head = tk.Frame(hist_panel, bg=BG_PANEL)
-    hist_head.pack(fill="x", padx=16, pady=(6, 2))
-    tk.Frame(hist_head, bg=GOLD, width=4, height=20).pack(side="left")
-    tk.Label(hist_head, text="PHONE HISTORY — newest first",
-             font=("Segoe UI", head_fs, "bold"), bg=BG_PANEL,
-             fg=FG_TEXT).pack(side="left", padx=(10, 0))
-    hist_list = tk.Listbox(hist_panel, height=3, font=("Segoe UI", 11),
-                           bg=ROW_BG, fg=FG_TEXT, bd=0,
-                           highlightthickness=0, activestyle="none")
-    hist_list.pack(fill="x", padx=14, pady=(0, 4))
-    def refresh_history():
-        hist_list.delete(0, "end")
-        rows = load_phone_history()
-        if not rows:
-            hist_list.insert("end", "No phones saved yet — plug a phone in")
-        for r in rows[:50]:
-            when = r["plugged_at"].replace("T", " ")[:16]
-            hist_list.insert("end",
-                f"{when}  {r['model'] or r['model_number']}  "
-                f"IMEI {r['imei'] or '-'}  Serial {r['serial'] or '-'}")
-    hist_bar = tk.Frame(hist_panel, bg=BG_PANEL)
-    hist_bar.pack(fill="x", padx=14, pady=(0, 6))
-    tk.Button(hist_bar, text="REFRESH", command=refresh_history,
-              font=("Segoe UI", upd_fs, "bold"), bg="#16334E", fg=FG_TEXT,
-              relief="flat", padx=18, pady=4, cursor="hand2").pack(side="left")
-    def clear_history():
-        clear_phone_history(); refresh_history()
-    tk.Button(hist_bar, text="CLEAR HISTORY", command=clear_history,
-              font=("Segoe UI", upd_fs, "bold"), bg="#16334E", fg=FG_TEXT,
-              relief="flat", padx=18, pady=4, cursor="hand2").pack(side="right")
-    refresh_history()
-    controls.pack(fill="x", pady=sizes["controls_pady"])
+    history_win = {"win": None}
+    def show_history():
+        existing = history_win["win"]
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.lift(); existing.focus_force(); return
+            except Exception:
+                pass
+        win = tk.Toplevel(root)
+        history_win["win"] = win
+        win.title("PHONE HISTORY \u2014 newest first")
+        win.configure(bg=BG_APP)
+        win.geometry("980x560")
+        tk.Label(win, text="PHONE HISTORY \u2014 newest first", font=("Segoe UI", 18, "bold"),
+                 bg=BG_APP, fg=FG_TEXT).pack(pady=(14, 8))
+        frame = tk.Frame(win, bg=BG_APP)
+        frame.pack(fill="both", expand=True, padx=14, pady=6)
+        cols = ("plugged_at", "model", "model_number", "imei", "serial")
+        from tkinter import ttk
+        tree = ttk.Treeview(frame, columns=cols, show="headings")
+        for col, title, width in (
+                ("plugged_at", "DATE / TIME", 190), ("model", "MODEL", 250),
+                ("model_number", "MODEL NUMBER", 150), ("imei", "IMEI", 190),
+                ("serial", "SERIAL", 180)):
+            tree.heading(col, text=title)
+            tree.column(col, width=width, anchor="w")
+        scroll = tk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        def refresh():
+            tree.delete(*tree.get_children())
+            rows = load_phone_history()
+            if not rows:
+                tree.insert("", "end", values=("No phones saved yet", "", "", "", ""))
+            for row in rows:
+                tree.insert("", "end", values=tuple(row[c] for c in cols))
+        refresh()
+        bar = tk.Frame(win, bg=BG_APP)
+        bar.pack(fill="x", padx=14, pady=10)
+        tk.Button(bar, text="REFRESH", command=refresh).pack(side="left")
+        def clear():
+            clear_phone_history(); refresh()
+        tk.Button(bar, text="CLEAR HISTORY", command=clear).pack(side="right")
+    history_btn.config(command=show_history)
 
     def enforce_content_fit():
         """Grow the window to the REAL face, measured by Tk itself.
@@ -3839,7 +3851,6 @@ def main():
         status.config(text=f"Phone found — read by {via}", fg=GOOD)
         modelnum_value.config(text=info.model_number or "—")
         imei_value.config(text=group_digits(info.imei) if info.imei else "—")
-        refresh_history()
         enforce_content_fit()
 
     def run_check(manual):
