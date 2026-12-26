@@ -3481,7 +3481,7 @@ def face_sizes(tier):
     never drift apart. Values are the v1.12 tier values, unchanged.
     """
     return {
-        "logo_sub": (1, 3, 3)[tier],
+        "logo_sub": (2, 3, 3)[tier],
         "status_fs": (15, 15, 13)[tier],
         "head_fs": (14, 14, 12)[tier],
         "head_pady": ((12, 8), (12, 8), (6, 2))[tier],
@@ -3724,7 +3724,7 @@ def main():
 
     controls = tk.Frame(root, bg=BG_APP)
     controls.pack(side="bottom", fill="x", pady=sizes["controls_pady"])
-    panel.pack(fill="both", expand=True, padx=18, pady=4)
+    panel.pack(fill="x", padx=18, pady=4)
 
     button = tk.Button(controls, text="READ THE PHONE",
                        font=("Segoe UI", read_fs, "bold"), width=22,
