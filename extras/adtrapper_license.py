@@ -395,6 +395,58 @@ def looks_like_key(value):
     return False
 
 
+def parse_activate_url(url):
+    """The key inside an adtrapper://activate?key=... link
+    (11.51 one-click activation), or "" when the link is
+    not an activation link carrying a key-shaped value.
+    The key is shape-checked locally (looks_like_key)
+    before anything is sent anywhere; a page code or any
+    other string in the key slot is refused here."""
+    if not url or not isinstance(url, str):
+        return ""
+    try:
+        from urllib.parse import parse_qs, urlparse
+        parts = urlparse(url.strip())
+        if parts.scheme != "adtrapper":
+            return ""
+        # adtrapper://activate?key=... puts "activate" in
+        # netloc; adtrapper:///activate?key=... in path.
+        where = (parts.netloc or parts.path.strip("/")).lower()
+        if where != "activate":
+            return ""
+        values = parse_qs(parts.query).get("key") or []
+        key = (values[0] or "").strip().upper() if values else ""
+        return key if looks_like_key(key) else ""
+    except Exception:
+        return ""
+
+
+def find_key_in_text(text):
+    """The first license-key-shaped string inside text
+    (11.51 clipboard helper), or "". Only a full ADT key
+    (or the legacy AT form) matches -- an 8-character
+    sign-in page code never does, so a copied page code
+    can never be prefilled into the key box."""
+    if not text or not isinstance(text, str):
+        return ""
+    import re as _re
+    # Whole-token match (tester catch): the lookarounds
+    # are word boundaries plus the hyphen, so an
+    # over-long string -- an extra character, an extra
+    # -XXXX group, a letter glued to the front -- never
+    # matches as its first key-shaped slice. A truncated
+    # wrong key must never be prefilled; no match at all
+    # is the honest answer there.
+    for cand in _re.findall(
+            r"(?<![A-Za-z0-9_-])"
+            r"(?:ADT(?:-?[A-Za-z0-9]{4}){4}|AT[A-Za-z0-9]{15})"
+            r"(?![A-Za-z0-9_-])",
+            text.upper()):
+        if looks_like_key(cand):
+            return cand
+    return ""
+
+
 def match_code(request_id):
     """The sign-in MATCH CODE (gate round 2): SHA-256
     of the request id (UTF-8), the first six digest
@@ -894,21 +946,20 @@ class LicenseManager:
 
     def background_check(self):
         """The periodic re-check (11.29): same doors, same words
-        as startup_status, but the caller is the running app --
-        the verdict is RECORDED in the local state and acted on
-        at the next start; a scan already running is never
-        interrupted (the license door's rule since day one).
-        Only a bad verdict is logged, so the log stays thin."""
+        as startup_status -- including the saved-key rescue
+        when a remembered sign-in has gone stale -- but the
+        caller is the running app: the verdict is RECORDED
+        in the local state and acted on at the next start; a
+        scan already running is never interrupted (the
+        license door's rule since day one). Only a bad
+        verdict is logged, so the log stays thin."""
         if self.owner_bypass():
             return {"state": "owner"}
         state = self._load()
-        if state.get("portal_token"):
-            status = self._portal_status(state)
-        elif state.get("key"):
-            status = self.startup_status()
-        else:
+        if not state.get("portal_token") and not state.get("key"):
             return {"state": "needs_key"}
-        if status["state"] not in ("licensed", "grace"):
+        status = self.startup_status()
+        if status["state"] not in ("licensed", "grace", "owner"):
             self._log("background check: %s (%s)" % (
                 status["state"], status.get("reason", "")))
         return status
@@ -918,25 +969,58 @@ class LicenseManager:
 
         Returns {"state": ...} where state is one of:
           owner          - shop machine, bypass file present
-          licensed       - relay says the key is good
-          grace          - relay unreachable, still inside the
-                           offline grace from the last good check
+          licensed       - a door says this computer is good
+          grace          - a door unreachable, still inside
+                           its offline grace from the last
+                           good check
           needs_key      - nothing saved yet (first run)
-          needs_signin   - a website sign-in was remembered but
-                           the site says it is dead (revoked);
-                           sign in again (account door only)
-          needs_renewal  - relay says paused/expired/not ours, or
-                           the grace ran out with no contact
+          needs_signin   - a website sign-in was remembered
+                           but the site says it is dead
+                           (revoked), and no saved key
+                           rescues the start; sign in again
+          needs_renewal  - paused/expired/not ours, or the
+                           grace ran out with no contact,
+                           on every door that was tried
+
+        Door precedence (tester catch, 11.51): a remembered
+        sign-in is asked first, but its failure is not the
+        last word when a key is also saved. A stale
+        portal_token beside a key that just activated
+        (deep link or key door) must not re-gate the next
+        start, so when the account door fails or asks for
+        a fresh sign-in, the saved key is consulted and a
+        licensed/grace key verdict wins. When neither door
+        lets the computer in, the account door's verdict is
+        the one shown.
         """
         if self.owner_bypass():
             self._log("owner bypass start")
             return {"state": "owner"}
         state = self._load()
         if state.get("portal_token"):
-            return self._portal_status(state)
+            portal = self._portal_status(state)
+            if portal["state"] in ("licensed", "grace"):
+                return portal
+            if state.get("key"):
+                key_status = self._key_status()
+                if key_status["state"] in ("licensed", "grace"):
+                    return key_status
+            return portal
+        return self._key_status()
+
+    def _key_status(self):
+        """The saved key's verdict, in startup_status words:
+        licensed / grace / needs_renewal, or needs_key
+        when no key is saved. State is re-read here, never
+        taken from a caller-held copy: _portal_status may
+        just have signed a dead token out of the file, and
+        saving a stale copy back on a good key check would
+        resurrect that token."""
+        state = self._load()
         key = state.get("key")
         if not key:
-            return {"state": "needs_key"}
+            return {"state": "needs_key",
+                    "shop_contact": state.get("shop_contact", "")}
         grace_days = int(state.get("grace_days", DEFAULT_GRACE_DAYS))
         try:
             answer = self._call("/api/check", key)
@@ -950,6 +1034,7 @@ class LicenseManager:
             return {"state": "needs_renewal", "reason": "unreachable",
                     "shop_contact": state.get("shop_contact", "")}
         if answer.get("ok"):
+            state = self._load()
             state["last_ok"] = self.clock()
             state["expires_at"] = answer.get("expires_at")
             state["grace_days"] = answer.get("grace_days", grace_days)
@@ -960,4 +1045,5 @@ class LicenseManager:
         return {"state": "needs_renewal",
                 "reason": answer.get("reason", "unknown"),
                 "expires_at": answer.get("expires_at"),
-                "shop_contact": answer.get("shop_contact", "")}
+                "shop_contact": answer.get("shop_contact")
+                or state.get("shop_contact", "")}
