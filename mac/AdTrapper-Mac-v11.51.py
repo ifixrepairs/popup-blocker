@@ -5389,15 +5389,92 @@ def _pm_failure_detail(what, stderr, rc):
     return ": ".join(bits)
 
 
+def _parse_dumpsys_packages(out):
+    """Third-party {pkg: installer} from `dumpsys package packages`.
+
+    Fallback enumeration (2026-12-29): Duncan's SM-A526U crashes
+    its PackageManager Binder (pm exit 255) even after restart,
+    so a scan needs other doors to the same list. dumpsys blocks
+    look like:
+        Package [com.example.game] (a1b2c3):
+          installerPackageName=com.android.vending
+          flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ... ]
+    System apps carry SYSTEM in flags and are excluded, matching
+    `pm list packages -3`. Installer defaults to "null"
+    (sideloaded shape) when dumpsys does not name one."""
+    result = {}
+    pkg = None
+    installer = "null"
+    system = False
+
+    def flush():
+        if pkg and not system:
+            result[pkg] = installer
+
+    for line in (out or "").splitlines():
+        m = re.match(r"\s*Package \[([^\]]+)\]", line)
+        if m:
+            flush()
+            pkg = m.group(1).strip()
+            installer = "null"
+            system = False
+            continue
+        if pkg is None:
+            continue
+        m = re.search(r"installerPackageName=(\S+)", line)
+        if m:
+            installer = m.group(1)
+        if re.search(r"flags=\[[^\]]*\bSYSTEM\b", line):
+            system = True
+    flush()
+    return result
+
+
+def _fallback_installers(detail):
+    """Other doors to the third-party list when pm fails.
+
+    Returns ({pkg: installer}, detail). Empty dict + detail
+    naming every door tried when all fail -- the caller then
+    raises the honest scan error. Order: cmd package -3 -i,
+    cmd package (all, only as a phone-answered cross-check),
+    dumpsys package packages (flags filter out system apps)."""
+    out, err, rc = adb_cmd_checked("shell", "cmd", "package",
+                                   "list", "packages", "-3", "-i")
+    result = _parse_installers(out)
+    if result:
+        return result, detail + "; read via cmd package fallback"
+    detail += "; " + _pm_failure_detail(
+        "cmd package list packages -3 -i", err, rc)
+    out, err, rc = adb_cmd_checked("shell", "cmd", "package",
+                                   "list", "packages")
+    all_pkgs = packages_in(out)
+    if all_pkgs:
+        detail += ("; cmd package (all) read %d packages"
+                   % len(all_pkgs))
+    else:
+        detail += "; " + _pm_failure_detail(
+            "cmd package list packages (all)", err, rc)
+    out, err, rc = adb_cmd_checked("shell", "dumpsys", "package",
+                                   "packages", timeout=120)
+    result = _parse_dumpsys_packages(out)
+    if result:
+        return result, detail + "; read via dumpsys fallback"
+    detail += "; " + _pm_failure_detail(
+        "dumpsys package packages", err, rc)
+    return {}, detail
+
+
 def scan_installers_or_raise(sleep=time.sleep):
     """Third-party {pkg: installer} for a SCAN, or ScanReadError.
 
     A live phone always has third-party apps, so an empty list
     means the read failed (phone locked, Allow not tapped,
-    Samsung/Knox refusing pm, authorization dropped, timeout) --
-    never that the phone is clean. On empty: cross-check the
-    all-packages list, wait briefly (covers the Allow-popup
-    timing), retry once, then raise with the real pm detail."""
+    Samsung/Knox refusing pm, PackageManager Binder crash,
+    authorization dropped, timeout) -- never that the phone is
+    clean. On empty: cross-check the all-packages list, wait
+    briefly (covers the Allow-popup timing), retry once, then
+    try the fallback doors (cmd package, dumpsys), then raise
+    with the real failure detail from every door."""
     out, err, rc = adb_cmd_checked("shell", "pm", "list",
                                    "packages", "-3", "-i")
     result = _parse_installers(out)
@@ -5422,6 +5499,9 @@ def scan_installers_or_raise(sleep=time.sleep):
         return result
     detail += "; retry: " + _pm_failure_detail(
         "pm list packages -3 -i", err, rc)
+    result, detail = _fallback_installers(detail)
+    if result:
+        return result
     raise ScanReadError(detail)
 
 
